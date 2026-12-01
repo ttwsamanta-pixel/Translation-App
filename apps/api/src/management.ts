@@ -63,7 +63,7 @@ monitoring.on('error', () => {
   /* The dashboard shows Redis availability. */
 });
 
-async function authorize(request: Request, roles?: string[]) {
+export async function authorize(request: Request, roles?: string[]) {
   const token = request.get('authorization')?.match(/^Bearer ([^ ]+)$/i)?.[1];
   let id: number;
   try {
@@ -103,6 +103,9 @@ const groupSchema = z
     enabled: z.boolean(),
     provider_id: idSchema,
     fallback_provider_id: idSchema.nullable(),
+    concurrent_jobs: z.number().int().min(1).max(100).nullable().optional(),
+    job_attempts: z.number().int().min(1).max(8).optional(),
+    retry_delay_seconds: z.number().int().min(5).max(3600).optional(),
   })
   .refine(
     (group) => group.provider_id !== group.fallback_provider_id,
@@ -344,6 +347,29 @@ const lists = {
 
 @Controller('api/v1')
 export class AdminController {
+  @Get('usage/breakdown')
+  async usageBreakdown(@Req() request: Request, @Query('group') group = 'day', @Query('days') daysParam = '30') {
+    await authorize(request);
+    const groups = {
+      day: "DATE_FORMAT(u.created_at,'%Y-%m-%d')",
+      month: "DATE_FORMAT(u.created_at,'%Y-%m')",
+      language: 'l.code',
+      domain: 'd.hostname',
+      article: "CONCAT('#',a.id,' ',a.title)",
+      category: "COALESCE(NULLIF(a.category,''),'Uncategorized')",
+    } as const;
+    if (!Object.hasOwn(groups, group)) throw new BadRequestException('Unknown reporting dimension.');
+    const dimension = groups[group as keyof typeof groups];
+    const days = [7, 30, 90].includes(Number(daysParam)) ? Number(daysParam) : 30;
+    const since = new Date(Date.now() - days * 86400000);
+    return { items: await rows(
+      `SELECT ${dimension} label,COUNT(*) requests,SUM(u.characters) characters,SUM(u.cost_inr) estimated_cost
+        FROM provider_usage u JOIN translation_jobs j ON j.id=u.job_id JOIN articles a ON a.id=j.article_id
+        JOIN domains d ON d.id=j.domain_id JOIN languages l ON l.id=d.language_id
+        WHERE u.created_at>=? GROUP BY 1 ORDER BY estimated_cost DESC,label LIMIT 100`, [since],
+    ) };
+  }
+
   @Get('overview')
   async overview(@Req() request: Request, @Query('days') daysParam?: string) {
     await authorize(request);
@@ -760,12 +786,14 @@ export class AdminController {
     const domain = parse(domainSchema, body);
     const routing = parse(domainRoutingSchema, body);
     return transaction(async (conn) => {
-      const [current] = await rows<{ language_id: number }>(
-        'SELECT language_id FROM domains WHERE id=? FOR UPDATE',
+      const [current] = await rows<{ language_id: number; origin: string }>(
+        'SELECT language_id,origin FROM domains WHERE id=? FOR UPDATE',
         [id],
         conn,
       );
       if (!current) throw new NotFoundException();
+      if (current.origin !== domain.origin && (await rows('SELECT domain_id FROM wordpress_destinations WHERE domain_id=?', [id], conn)).length)
+        throw new ConflictException('Register a new domain when changing the origin of a WordPress destination.');
       if (current.language_id !== domain.language_id) {
         const [job] = await rows('SELECT id FROM translation_jobs WHERE domain_id=? LIMIT 1', [id], conn);
         if (job)
@@ -791,8 +819,10 @@ export class AdminController {
     const group = parse(groupSchema, body);
     const result = await execute(
       `INSERT INTO translation_groups
-      (name,description,daily_limit,priority,enabled,provider_id,fallback_provider_id) VALUES (?,?,?,?,?,?,?)`,
-      Object.values(group),
+      (name,description,daily_limit,priority,enabled,provider_id,fallback_provider_id,concurrent_jobs,job_attempts,retry_delay_seconds)
+      VALUES (?,?,?,?,?,?,?,?,?,?)`,
+      [group.name, group.description, group.daily_limit, group.priority, group.enabled, group.provider_id,
+        group.fallback_provider_id, group.concurrent_jobs ?? null, group.job_attempts ?? 4, group.retry_delay_seconds ?? 30],
     );
     return { id: result.insertId };
   }
@@ -857,8 +887,11 @@ export class AdminController {
     const group = parse(groupSchema, body);
     const result = await execute(
       `UPDATE translation_groups SET name=?,description=?,daily_limit=?,priority=?,enabled=?,
-      provider_id=?,fallback_provider_id=? WHERE id=?`,
-      [...Object.values(group), id],
+      provider_id=?,fallback_provider_id=?,concurrent_jobs=IF(?,?,concurrent_jobs),
+      job_attempts=COALESCE(?,job_attempts),retry_delay_seconds=COALESCE(?,retry_delay_seconds) WHERE id=?`,
+      [group.name, group.description, group.daily_limit, group.priority, group.enabled, group.provider_id,
+        group.fallback_provider_id, group.concurrent_jobs !== undefined, group.concurrent_jobs ?? null,
+        group.job_attempts ?? null, group.retry_delay_seconds ?? null, id],
     );
     return { changed: Boolean(result.affectedRows) };
   }

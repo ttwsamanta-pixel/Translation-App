@@ -11,6 +11,15 @@ The API is same-origin with the built admin client. Routes use JSON except healt
 | `POST /api/v1/webhooks/wordpress/test` | API key and HMAC | Verifies the signed source hostname and optional site ID without ingesting an article. |
 | `POST /api/v1/webhooks/wordpress/categories` | API key and HMAC | Replaces the source taxonomy snapshot used in the distribution rule editor. |
 | `POST /api/v1/webhooks/wordpress/articles/bulk` | API key and HMAC | Accepts a JSON array of up to 20 valid article events in one transaction. The existing 1 MB request limit applies. |
+| `GET /api/v1/wordpress/destinations` | Domain manager | Lists mapped destinations and recent publishing/cleanup history. |
+| `PUT /api/v1/wordpress/destinations/:domain` | Admin | Saves site ID, username, write-only application password, mode, and optional retention settings. |
+| `POST /api/v1/wordpress/destinations/:domain/test` | Admin | Verifies the expected HTTPS site and publish capability. |
+| `GET /api/v1/wordpress/migrations` | Domain manager | Lists recent 30-day migration runs and errors. |
+| `POST /api/v1/wordpress/migrations` | Admin | Accepts UTC start/end dates, category names, verified domain IDs, optional enabled provider ID, batch size, concurrency, and draft/publish mode. |
+| `POST /api/v1/wordpress/migrations/:migration/retry` | Admin | Resumes a failed run at the last saved source cursor. |
+| `POST /api/v1/wordpress/publications/:domain/:article/retry` | Admin | Retries a failed publication, withdrawal, or cleanup operation. |
+| `POST /api/v1/wordpress/publications/:domain/:article/publish` | Admin | Queues an explicitly approved synchronized draft for publication. |
+| `GET /api/v1/usage/breakdown` | JWT | Groups estimated usage cost by `day`, `month`, `language`, `domain`, `article`, or `category`. Accepts `days=7`, `30`, or `90`. |
 | `GET /api/v1/overview?days=30` | JWT | Activity, usage estimates, recent jobs, statuses, and service health. Accepts 7, 30, or 90 days. |
 | `GET /api/v1/catalog/:resource` | JWT | Lists `articles`, `jobs`, `domains`, `groups`, `providers`, `languages`, `memory`, `redirects`, `taxonomy`, `logs`, or `users`. Accepts `q`, `status`, and `page`. The users list requires admin access. |
 | `GET /api/v1/articles/:id` | JWT | Current source snapshot, translation versions, and jobs. |
@@ -41,6 +50,10 @@ Set `Content-Type: application/json` and send these request headers:
 - `X-Signature` is the lowercase hexadecimal HMAC-SHA256 of `timestamp + "." + requestId + "." + rawBody` using the webhook secret.
 
 The request body requires `postId`, `sourceHost`, `title`, `content`, `slug`, `publishedAt`, `modifiedAt`, `status`, and `canonical`. Optional fields include excerpt, image and alt text, author, categories, tags, SEO text, article type, and language. A duplicate request ID with the same JSON returns the existing article. Reusing the ID for different bytes returns 409. Republishing unchanged content with a new ID records the receipt without creating a job. Use `withdrawn` to remove a source article from public pages.
+
+## WordPress publishing errors
+
+Use the exact public HTTPS origin and an allowlisted host. The network and site identity must match the site's settings. A permanent error such as `wordpress_destination_not_allowed`, `wordpress_secret_missing`, or `wordpress_site_identity_mismatch` requires a configuration fix and a manual retry. For an HTTPS application-password failure, confirm the expected WordPress user is a member of that site and that the proxy forwards the Authorization header. Busy responses, rate limits, remote server errors and network errors are retryable. See the [Multisite deployment guide](multisite.md).
 
 ## Worker and publication
 

@@ -28,6 +28,7 @@ import { required, secret } from '../../../packages/shared/src/config';
 import { redis } from '../../../packages/shared/src/queue';
 import { ingest, storeArticle } from './ingest';
 import { AdminController, ApiRequest, users } from './management';
+import { WordPressController } from './wordpress';
 
 const loginSchema = z.object({ email: z.email().max(254), password: z.string().min(1).max(250) });
 const dummyHash = passwordHash('unused-credential');
@@ -235,7 +236,7 @@ class PlatformController {
   }
 }
 
-@Module({ controllers: [PlatformController, AdminController] })
+@Module({ controllers: [PlatformController, AdminController, WordPressController] })
 class PlatformModule {}
 
 async function start() {

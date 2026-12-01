@@ -1,5 +1,7 @@
 # VPS pilot deployment
 
+See [WordPress Multisite publishing](multisite.md) for the separate network, shared theme, mapped domains and three-country pilot.
+
 ## Docker Compose with the existing Caddy proxy
 
 Use this deployment when the VPS already runs Docker Compose and has Caddy on ports 80 and 443. The project runs its own MySQL, Redis, API, public web, and worker containers. Caddy reaches the API and public web on host loopback ports 8200 and 8201.

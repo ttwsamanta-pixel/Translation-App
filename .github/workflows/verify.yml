@@ -20,6 +20,7 @@ jobs:
       - run: npm run build
       - run: php -l wordpress-plugin/translation-connector/translation-connector.php
       - run: php -l wordpress-plugin/translation-connector/admin.php
+      - run: find wordpress-plugin wordpress-theme -name '*.php' -print0 | xargs -0 -n1 php -l
       - run: docker compose up -d --wait
       - name: Migrate, seed, and exercise the pilot
         shell: bash
@@ -84,6 +85,11 @@ jobs:
           assert.ok(current.every(row => Number(row.has_stored_key) === 1));
           assert.equal(current.find(row => row.id === extra.id).model,'gpt-5-mini');
           assert.deepEqual((await json('catalog/domains', null, token)).items, []);
+          assert.deepEqual(await json('wordpress/destinations', null, token), {
+            enabled: false, destinations: [], publications: []
+          });
+          assert.deepEqual((await json('wordpress/migrations', null, token)).items, []);
+          assert.deepEqual((await json('usage/breakdown?group=domain', null, token)).items, []);
           const chinese = await json('languages', {name:'Chinese (Simplified)',code:'zh-hans'}, token);
           assert.equal(chinese.code, 'zh-Hans');
           const {groups, languages} = await json('domain-options', null, token);

@@ -26,10 +26,26 @@ const acquire = `
 `;
 
 export async function reserveProviderRequest(redis: IORedis, providerId: number, limits: ProviderLimits) {
+  return reserveRequest(redis, `ttw:provider:${providerId}:`, limits);
+}
+
+export async function reserveGroupJob(redis: IORedis, groupId: number, concurrentJobs: number) {
+  return reserveRequest(
+    redis,
+    `ttw:group:${groupId}:`,
+    {
+      requests_per_minute: null,
+      requests_per_day: null,
+      concurrent_requests: concurrentJobs,
+    },
+    true,
+  );
+}
+
+async function reserveRequest(redis: IORedis, prefix: string, limits: ProviderLimits, renew = false) {
   const { requests_per_minute: minute, requests_per_day: day, concurrent_requests: concurrency } = limits;
   if (!minute && !day && !concurrency) return async () => {};
   const now = Date.now();
-  const prefix = `ttw:provider:${providerId}:`;
   const leases = prefix + 'leases';
   const id = randomUUID();
   const allowed = await redis.eval(
@@ -45,7 +61,25 @@ export async function reserveProviderRequest(redis: IORedis, providerId: number,
     id,
   );
   if (!allowed) return undefined;
+  const renewal =
+    renew && concurrency
+      ? setInterval(() => {
+          void redis
+            .eval(
+              `if redis.call('ZSCORE', KEYS[1], ARGV[1]) then
+          redis.call('ZADD', KEYS[1], 'XX', ARGV[2], ARGV[1])
+          redis.call('PEXPIRE', KEYS[1], 120000)
+        end`,
+              1,
+              leases,
+              id,
+              Date.now() + 120_000,
+            )
+            .catch(() => undefined);
+        }, 30_000).unref()
+      : undefined;
   return async () => {
+    clearInterval(renewal);
     if (concurrency) await redis.zrem(leases, id).catch(() => undefined);
   };
 }

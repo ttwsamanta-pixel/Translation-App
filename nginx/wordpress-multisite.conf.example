@@ -1,0 +1,35 @@
+# Dedicated Nginx TLS edge. Use certificates that cover exactly the listed names,
+# or repeat the server blocks with separate certificates.
+server {
+    listen 80;
+    server_name languages.micetravelnews.com pilot-fr.example.net pilot-de.example.net pilot-es.example.net;
+    return 308 https://$host$request_uri;
+}
+
+server {
+    listen 443 ssl;
+    server_name languages.micetravelnews.com pilot-fr.example.net pilot-de.example.net pilot-es.example.net;
+    ssl_certificate /etc/nginx/tls/wordpress-fullchain.pem;
+    ssl_certificate_key /etc/nginx/tls/wordpress-key.pem;
+    # Existing Caddy edge alternative: replace the TLS listen and cert directives
+    # with "listen 127.0.0.1:8088;" and proxy HTTPS from Caddy to that listener.
+    root /var/www/wordpress;
+    index index.php;
+    client_max_body_size 12m;
+
+    location / {
+        try_files $uri $uri/ /index.php?$args;
+    }
+    location ~ ^/wp-content/uploads/.*\.php$ { return 404; }
+    location ~ ^/(wp-config\.php|xmlrpc\.php)$ { return 404; }
+    location ~ /\. { return 404; }
+    location ~ \.php$ {
+        try_files $uri =404;
+        include fastcgi_params;
+        fastcgi_param SCRIPT_FILENAME $document_root$fastcgi_script_name;
+        fastcgi_param HTTPS on;
+        fastcgi_param HTTP_AUTHORIZATION $http_authorization;
+        fastcgi_pass unix:/run/php/php-fpm-ttw.sock;
+        fastcgi_read_timeout 45s;
+    }
+}

@@ -1,4 +1,4 @@
-import { Job, UnrecoverableError } from 'bullmq';
+import { DelayedError, Job, UnrecoverableError } from 'bullmq';
 import type IORedis from 'ioredis';
 import { execute, rows, transaction } from '../../../packages/database/src/db';
 import { refreshWebsiteCache } from '../../../packages/database/src/website';
@@ -9,7 +9,7 @@ import {
   providerCredentialEncryptionKey,
 } from '../../../packages/shared/src/provider-credentials';
 import { providers, ProviderError } from '../../../packages/providers/src';
-import { reserveProviderRequest, type ProviderLimits } from '../../../packages/providers/src/limits';
+import { reserveGroupJob, reserveProviderRequest, type ProviderLimits } from '../../../packages/providers/src/limits';
 import { Work } from '../../../packages/shared/src/queue';
 
 type Provider = ProviderLimits & {
@@ -23,6 +23,8 @@ type Task = {
   id: number;
   article_id: number;
   domain_id: number;
+  group_id: number;
+  concurrent_jobs: number | null;
   provider_id: number;
   fallback_provider_id: number | null;
   source_hash: string;
@@ -114,10 +116,10 @@ async function translate(provider: Provider, task: Task, input: string[], fallba
   return input.map((text) => output.get(text) ?? '');
 }
 
-export async function runJob(job: Job<Work>, redis: IORedis) {
+export async function runJob(job: Job<Work>, redis: IORedis, token?: string) {
   const { id, generation } = job.data;
   const [task] = await rows<Task>(
-    `SELECT j.*, l.code, v.payload, d.manual_approval,
+    `SELECT j.*,l.code,v.payload,d.manual_approval,d.group_id,g.concurrent_jobs,
     (d.enabled AND g.enabled AND a.status='publish' AND a.current_hash=j.source_hash) eligible
     FROM translation_jobs j JOIN domains d ON d.id=j.domain_id JOIN languages l ON l.id=d.language_id
     JOIN translation_groups g ON g.id=d.group_id JOIN articles a ON a.id=j.article_id
@@ -133,13 +135,17 @@ export async function runJob(job: Job<Work>, redis: IORedis) {
     );
     return;
   }
-  const claim = await execute(
-    "UPDATE translation_jobs SET state='processing',error_code=NULL WHERE id=? AND generation=? AND state IN ('pending','retrying','processing')",
-    [id, generation],
-  );
-  if (!claim.affectedRows && task.state !== 'processing') return;
-
+  const releaseGroup = task.concurrent_jobs ? await reserveGroupJob(redis, task.group_id, task.concurrent_jobs) : undefined;
+  if (task.concurrent_jobs && !releaseGroup) {
+    await job.moveToDelayed(Date.now() + 3000, token);
+    throw new DelayedError();
+  }
   try {
+    const claim = await execute(
+      "UPDATE translation_jobs SET state='processing',error_code=NULL WHERE id=? AND generation=? AND state IN ('pending','retrying','processing')",
+      [id, generation],
+    );
+    if (!claim.affectedRows && task.state !== 'processing') return;
     const parts = htmlSegments(task.payload.content);
     const isPage = task.payload.articleType === 'page';
     if (!isPage && !parts.segments.length) throw new ProviderError('empty_article', false);
@@ -148,6 +154,9 @@ export async function runJob(job: Job<Work>, redis: IORedis) {
       task.payload.excerpt,
       task.payload.seoTitle,
       task.payload.seoDescription,
+      task.payload.imageAlt,
+      ...task.payload.categories,
+      ...task.payload.tags,
       ...parts.segments,
     ];
     const available = await rows<Provider>(
@@ -172,7 +181,15 @@ export async function runJob(job: Job<Work>, redis: IORedis) {
       selected = fallback;
       translated = await translate(fallback, task, values, true, redis);
     }
-    const [title, excerpt, seoTitle, description, ...content] = translated;
+    const [title, excerpt, seoTitle, description, imageAlt, ...fields] = translated;
+    const tagsStart = task.payload.categories.length;
+    const bodyStart = tagsStart + task.payload.tags.length;
+    const content = fields.slice(bodyStart);
+    const localizedTerms = {
+      imageAlt,
+      categories: fields.slice(0, tagsStart).map((term) => term.trim().slice(0, 190)),
+      tags: fields.slice(tagsStart, bodyStart).map((term) => term.trim().slice(0, 190)),
+    };
     if (!title.trim() || (!isPage && !content.join('').trim()))
       throw new ProviderError('empty_translation', false);
 
@@ -208,10 +225,10 @@ export async function runJob(job: Job<Work>, redis: IORedis) {
       }
       await execute(
         `INSERT INTO article_translations
-        (article_id,domain_id,job_id,slug,title,excerpt,content,seo_title,seo_description,state,mock)
-        VALUES (?,?,?,?,?,?,?,?,?,?,?) AS new
+        (article_id,domain_id,job_id,slug,title,excerpt,content,seo_title,seo_description,state,mock,localized_terms)
+        VALUES (?,?,?,?,?,?,?,?,?,?,?,?) AS new
         ON DUPLICATE KEY UPDATE slug=new.slug,title=new.title,excerpt=new.excerpt,content=new.content,
-          seo_title=new.seo_title,seo_description=new.seo_description,state=new.state,mock=new.mock`,
+          seo_title=new.seo_title,seo_description=new.seo_description,state=new.state,mock=new.mock,localized_terms=new.localized_terms`,
         [
           task.article_id,
           task.domain_id,
@@ -224,6 +241,7 @@ export async function runJob(job: Job<Work>, redis: IORedis) {
           description || excerpt,
           state,
           mock,
+          JSON.stringify(localizedTerms),
         ],
         conn,
       );
@@ -240,5 +258,7 @@ export async function runJob(job: Job<Work>, redis: IORedis) {
     );
     if (permanent) throw new UnrecoverableError(code);
     throw new Error(code);
+  } finally {
+    await releaseGroup?.();
   }
 }

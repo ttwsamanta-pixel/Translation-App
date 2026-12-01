@@ -10,6 +10,11 @@ if [[ -e .env.vps ]]; then
     printf '\nPROVIDER_CREDENTIAL_SECRET=%s\n' "$credential_secret" >> .env.vps
     printf '%s\n' 'Added the provider credential encryption secret to .env.vps.'
   fi
+  if ! grep -q '^WORDPRESS_CREDENTIAL_SECRET=' .env.vps; then
+    wordpress_secret=$(openssl rand -hex 32)
+    printf '\nWORDPRESS_CREDENTIAL_SECRET=%s\n' "$wordpress_secret" >> .env.vps
+    printf '%s\n' 'Added the WordPress credential encryption secret to .env.vps.'
+  fi
   printf '%s\n' '.env.vps already exists. Edit that file to update settings.'
   exit 0
 fi
@@ -21,6 +26,7 @@ jwt_secret=$(openssl rand -hex 32)
 webhook_secret=$(openssl rand -hex 32)
 webhook_key=$(openssl rand -hex 32)
 credential_secret=$(openssl rand -hex 32)
+wordpress_secret=$(openssl rand -hex 32)
 
 cat > .env.vps <<EOF
 NODE_ENV=production
@@ -30,6 +36,8 @@ ADMIN_EMAIL=
 ADMIN_PASSWORD=$admin_password
 JWT_SECRET=$jwt_secret
 PROVIDER_CREDENTIAL_SECRET=$credential_secret
+WORDPRESS_CREDENTIAL_SECRET=$wordpress_secret
+WORDPRESS_PUBLISH_ENABLED=false
 WEBHOOK_SECRET=$webhook_secret
 WEBHOOK_API_KEY=$webhook_key
 SOURCE_HOST=

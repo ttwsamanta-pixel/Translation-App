@@ -2,7 +2,7 @@
 /**
  * Plugin Name: TTW Translation Connector
  * Description: Sends signed article events to the central TTW translation platform.
- * Version: 0.3.0
+ * Version: 0.4.0
  * Requires at least: 6.1
  * Requires PHP: 7.4
  */
@@ -164,6 +164,9 @@ function ttw_translation_payload($post, $status) {
         'articleType' => $post->post_type,
     );
     if ($settings['site_id'] !== '') { $payload['siteId'] = $settings['site_id']; }
+    if ($post->post_type === 'page' && preg_match('/^[a-z0-9_-]+\.php$/D', (string) get_page_template_slug($post))) {
+        $payload['pageTemplate'] = get_page_template_slug($post);
+    }
     if ($settings['category']) {
         $payload['categoryIds'] = array_map('intval', wp_list_pluck($categories, 'term_id'));
     }
@@ -335,7 +338,8 @@ add_action('ttw_translation_outbox_run', function () {
 function ttw_translation_payload_defaults() {
     return array_fill_keys(array('postId','sourceHost','title','content','excerpt','featuredImage','imageAlt','author',
         'categories','tags','slug','publishedAt','modifiedAt','status','canonical','seoTitle','seoDescription',
-        'language','articleType','siteId','categoryIds','imageMetadata'), '');
+        'language','articleType','pageTemplate','siteId','categoryIds','imageMetadata'), '');
 }
 
+require_once __DIR__ . '/backfill.php';
 if (is_admin()) { require_once __DIR__ . '/admin.php'; }

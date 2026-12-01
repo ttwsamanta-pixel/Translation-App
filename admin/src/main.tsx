@@ -43,6 +43,8 @@ import {
 import { Badge, Dashboard, Panel, Table, Usage } from './dashboard';
 import { DistributionRules } from './distribution';
 import { WebsiteEditor } from './website';
+import { WordPressAdmin } from './wordpress';
+import { UsageBreakdown } from './usage-breakdown';
 import { dateLabel, demoLists, demoOverview, label, money, number, Overview, Row } from './data';
 import './style.css';
 
@@ -56,6 +58,7 @@ const navigation = [
   ['providers', 'Providers (APIs)', Bot],
   ['languages', 'Languages', Languages],
   ['website', 'Website', Globe2],
+  ['wordpress', 'WordPress Multisite', Globe2],
   ['localization', 'Localization', Languages],
   ['memory', 'Translation Memory', Layers],
   ['taxonomy', 'Categories & Tags', Tag],
@@ -297,6 +300,8 @@ function App() {
                     ? accountManagers
                     : id === 'distribution'
                       ? translationManagers
+                      : id === 'wordpress'
+                        ? domainManagers
                       : id === 'website' || id === 'localization'
                         ? siteManagers
                         : undefined;
@@ -475,6 +480,7 @@ function App() {
                   <Panel title="Cost by provider" icon={<Bot />}>
                     <Usage data={data.usage} />
                   </Panel>
+                  <UsageBreakdown api={api} token={token} days={days} />
                 </div>
               )}
               {page === 'settings' && (
@@ -488,10 +494,11 @@ function App() {
                 </Panel>
               )}
               {page === 'distribution' && <DistributionRules api={api} token={token} />}
+              {page === 'wordpress' && <WordPressAdmin api={api} token={token} canEdit={accountManagers.includes(session?.role ?? '')} />}
               {(page === 'website' || page === 'localization') && (
                 <WebsiteEditor key={page} api={api} token={token} view={page} />
               )}
-              {!['dashboard', 'usage', 'settings', 'distribution', 'website', 'localization'].includes(
+              {!['dashboard', 'usage', 'settings', 'distribution', 'website', 'localization', 'wordpress'].includes(
                 page,
               ) && (
                 <Catalog
@@ -1194,6 +1201,9 @@ function ConfigurationForm({
           description: String(form.get('description')),
           daily_limit: Number(form.get('daily_limit')),
           priority: Number(form.get('priority')),
+          concurrent_jobs: Number(form.get('concurrent_jobs')) || null,
+          job_attempts: Number(form.get('job_attempts')),
+          retry_delay_seconds: Number(form.get('retry_delay_seconds')),
           enabled,
           provider_id: Number(form.get('provider_id')),
           fallback_provider_id: Number(form.get('fallback_provider_id')) || null,
@@ -1277,6 +1287,20 @@ function ConfigurationForm({
                   defaultValue={String(row.priority ?? 10)}
                   required
                 />
+              </label>
+              <label>
+                Concurrent translation jobs
+                <input name="concurrent_jobs" type="number" min="1" max="100" placeholder="Use worker limit"
+                  defaultValue={String(row.concurrent_jobs ?? '')} />
+              </label>
+              <label>
+                Translation attempts
+                <input name="job_attempts" type="number" min="1" max="8" defaultValue={String(row.job_attempts ?? 4)} required />
+              </label>
+              <label>
+                Retry delay in seconds
+                <input name="retry_delay_seconds" type="number" min="5" max="3600"
+                  defaultValue={String(row.retry_delay_seconds ?? 30)} required />
               </label>
               <label>
                 Primary provider

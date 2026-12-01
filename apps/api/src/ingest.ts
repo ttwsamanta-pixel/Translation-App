@@ -2,6 +2,7 @@ import { PoolConnection } from 'mysql2/promise';
 import { execute, rows, transaction } from '../../../packages/database/src/db';
 import { refreshWebsiteCache } from '../../../packages/database/src/website';
 import { Article, contentHash, localDay } from '../../../packages/shared/src/article';
+import type { MigrationAllocation } from '../../../packages/shared/src/wordpress-migration';
 
 export async function distribute(
   conn: PoolConnection,
@@ -9,6 +10,7 @@ export async function distribute(
   hash: string,
   article: Pick<Article, 'language' | 'categories' | 'articleType'>,
   target?: number,
+  migration?: MigrationAllocation,
 ) {
   const domains = await rows<{
     id: number;
@@ -25,8 +27,9 @@ export async function distribute(
        FROM domains d JOIN languages l ON l.id=d.language_id
        JOIN translation_groups g ON g.id=d.group_id LEFT JOIN domain_routing r ON r.domain_id=d.id
        WHERE d.enabled=1 AND g.enabled=1 AND (? IS NULL OR d.id=?)
+         AND (? IS NULL OR d.id IN (SELECT id FROM JSON_TABLE(?, '$[*]' COLUMNS(id INT UNSIGNED PATH '$')) selected))
        ORDER BY d.id FOR UPDATE`,
-    [target ?? null, target ?? null],
+    [target ?? null, target ?? null, migration ? 1 : null, JSON.stringify(migration?.domains ?? [])],
     conn,
   );
   const staticPage = article.articleType === 'page';
@@ -77,6 +80,10 @@ export async function distribute(
         (SELECT 1 FROM article_translations WHERE job_id=? AND state IN ('published','review'))`,
         [prior.id, prior.id],
         conn,
+      );
+      if (migration) await execute(
+        'INSERT IGNORE INTO wordpress_migration_jobs (job_id,migration_id,publish_mode) VALUES (?,?,?)',
+        [prior.id, migration.id, migration.publishMode], conn,
       );
       continue;
     }
@@ -133,9 +140,9 @@ export async function distribute(
         conn,
       );
     }
-    const provider = selected?.provider_id ?? domain.provider_id;
+    const provider = migration?.providerId ?? selected?.provider_id ?? domain.provider_id;
     const fallback = selected?.fallback_provider_id ?? domain.fallback_provider_id;
-    await execute(
+    const job = await execute(
       `INSERT INTO translation_jobs (article_id,domain_id,source_hash,provider_id,fallback_provider_id,priority)
       VALUES (?,?,?,?,?,?)`,
       [
@@ -147,6 +154,10 @@ export async function distribute(
         selected?.priority ?? domain.priority,
       ],
       conn,
+    );
+    if (migration) await execute(
+      'INSERT INTO wordpress_migration_jobs (job_id,migration_id,publish_mode) VALUES (?,?,?)',
+      [job.insertId, migration.id, migration.publishMode], conn,
     );
     created++;
   }
@@ -162,19 +173,20 @@ export async function storeArticle(
   article: Article,
   requestId: string,
   bodyHash: string,
+  migration?: MigrationAllocation,
 ) {
-  await execute(
+  if (!migration) await execute(
     'INSERT IGNORE INTO webhook_logs (request_id,body_hash) VALUES (?,?)',
     [requestId, bodyHash],
     conn,
   );
-  const [receipt] = await rows<{ body_hash: string; article_id: number | null }>(
+  const [receipt] = migration ? [] : await rows<{ body_hash: string; article_id: number | null }>(
     'SELECT body_hash,article_id FROM webhook_logs WHERE request_id=? FOR UPDATE',
     [requestId],
     conn,
   );
-  if (receipt.body_hash !== bodyHash) return { conflict: true };
-  if (receipt.article_id) return { articleId: receipt.article_id, created: 0, duplicate: true };
+  if (receipt && receipt.body_hash !== bodyHash) return { conflict: true };
+  if (receipt?.article_id) return { articleId: receipt.article_id, created: 0, duplicate: true };
 
   const hash = contentHash(article);
   const type = article.articleType === 'page' ? 'page' : 'post';
@@ -204,8 +216,11 @@ export async function storeArticle(
     [id],
     conn,
   );
-  await execute('UPDATE webhook_logs SET article_id=? WHERE request_id=?', [id, requestId], conn);
-  if (modified < current.modified_at) return { articleId: id, created: 0, stale: true };
+  if (receipt) await execute('UPDATE webhook_logs SET article_id=? WHERE request_id=?', [id, requestId], conn);
+  if (modified < current.modified_at) return {
+    articleId: id, created: migration && current.current_hash === hash
+      ? await distribute(conn, id, hash, article, undefined, migration) : 0, stale: true,
+  };
 
   const snapshot = await execute(
     'INSERT IGNORE INTO article_versions (article_id,source_hash,payload) VALUES (?,?,?)',
@@ -217,7 +232,8 @@ export async function storeArticle(
     return {
       articleId: id,
       created:
-        type === 'page' && article.status === 'publish' ? await distribute(conn, id, hash, article) : 0,
+        (type === 'page' || migration) && article.status === 'publish'
+          ? await distribute(conn, id, hash, article, undefined, migration) : 0,
       unchanged: true,
     };
   }
@@ -260,5 +276,5 @@ export async function storeArticle(
     for (const { domain_id } of affected) await refreshWebsiteCache(domain_id, conn);
     return { articleId: id, created: 0 };
   }
-  return { articleId: id, created: await distribute(conn, id, hash, article) };
+  return { articleId: id, created: await distribute(conn, id, hash, article, undefined, migration) };
 }
