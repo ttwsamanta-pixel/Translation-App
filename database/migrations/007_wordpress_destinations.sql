@@ -38,7 +38,7 @@ CREATE TABLE IF NOT EXISTS wordpress_migrations (
   id INT UNSIGNED AUTO_INCREMENT PRIMARY KEY,
   plan JSON NOT NULL,
   state ENUM('pending','running','completed','failed','cancelled') NOT NULL DEFAULT 'pending',
-  cursor BIGINT UNSIGNED NOT NULL DEFAULT 0,
+  source_cursor BIGINT UNSIGNED NOT NULL DEFAULT 0,
   processed INT UNSIGNED NOT NULL DEFAULT 0,
   retry_generation INT UNSIGNED NOT NULL DEFAULT 1,
   attempts INT UNSIGNED NOT NULL DEFAULT 0,

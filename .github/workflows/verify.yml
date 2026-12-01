@@ -29,10 +29,11 @@ jobs:
           npm run migrate
           npm run seed
           node dist/apps/api/src/main.js > api.log 2>&1 &
-          node dist/apps/worker/src/main.js > worker.log 2>&1 &
+          WORDPRESS_PUBLISH_ENABLED=true node dist/apps/worker/src/main.js > worker.log 2>&1 &
           node dist/apps/web/src/main.js > web.log 2>&1 &
           curl --fail --retry 20 --retry-connrefused --retry-delay 1 http://127.0.0.1:3000/ready
           npm run smoke
+          if grep -F 'wordpress_dispatch_error' worker.log; then exit 1; fi
       - name: Verify isolated VPS Compose deployment
         shell: bash
         env:

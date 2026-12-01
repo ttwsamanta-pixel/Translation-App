@@ -27,7 +27,7 @@ export const wordpressQueue = 'wordpress-publication';
 type Action = 'draft' | 'publish' | 'withdraw' | 'expire';
 type Job = { articleId: number; domainId: number; generation: number };
 const migrationQueue = 'wordpress-backfill';
-type MigrationJob = { id: number; cursor: number; retry_generation: number };
+type MigrationJob = { id: number; sourceCursor: number; retry_generation: number };
 const sourcePage = z.object({
   items: z.array(articleSchema).max(20),
   cursor: z.number().int().nonnegative(),
@@ -35,14 +35,14 @@ const sourcePage = z.object({
 });
 
 async function migrate(job: MigrationJob, lastAttempt: boolean) {
-  const identity = [job.id, job.cursor, job.retry_generation];
+  const identity = [job.id, job.sourceCursor, job.retry_generation];
   const [record] = await rows<{ plan: WordPressMigration }>(
     `SELECT plan FROM wordpress_migrations
-    WHERE id=? AND cursor=? AND retry_generation=? AND state IN ('pending','running')`,
+    WHERE id=? AND source_cursor=? AND retry_generation=? AND state IN ('pending','running')`,
     identity,
   );
   if (!record) return;
-  const guard = "WHERE id=? AND cursor=? AND retry_generation=? AND state IN ('pending','running')";
+  const guard = "WHERE id=? AND source_cursor=? AND retry_generation=? AND state IN ('pending','running')";
   try {
     const parsed = wordpressMigrationSchema.safeParse(record.plan);
     if (!parsed.success) throw new WordPressError('wordpress_migration_window_expired', false);
@@ -53,13 +53,13 @@ async function migrate(job: MigrationJob, lastAttempt: boolean) {
       startDate,
       endDate,
       categories,
-      cursor: job.cursor,
+      cursor: job.sourceCursor,
       limit: batchSize,
     });
     const source = normalizeHost(process.env.SOURCE_HOST ?? '');
     const expectedId = process.env.SOURCE_SITE_ID;
     if (
-      (!batch.done && batch.cursor <= job.cursor) ||
+      (!batch.done && batch.cursor <= job.sourceCursor) ||
       batch.items.length > batchSize ||
       batch.items.some((article) => {
         const date = new Date(article.publishedAt).toISOString().slice(0, 10);
@@ -69,7 +69,7 @@ async function migrate(job: MigrationJob, lastAttempt: boolean) {
           (expectedId && article.siteId !== expectedId) ||
           article.status !== 'publish' ||
           article.articleType !== 'post' ||
-          Number(article.postId) <= job.cursor ||
+          Number(article.postId) <= job.sourceCursor ||
           Number(article.postId) > batch.cursor ||
           date < startDate ||
           date > endDate
@@ -89,7 +89,7 @@ async function migrate(job: MigrationJob, lastAttempt: boolean) {
       if (rejected?.status === 'rejected') throw rejected.reason;
     }
     await execute(
-      `UPDATE wordpress_migrations SET cursor=?,processed=processed+?,state=?,error_code=NULL ` + guard,
+      `UPDATE wordpress_migrations SET source_cursor=?,processed=processed+?,state=?,error_code=NULL ` + guard,
       [batch.cursor, batch.items.length, batch.done ? 'completed' : 'running', ...identity],
     );
   } catch (error) {
@@ -296,14 +296,14 @@ export function startWordPressPublishing(connection: IORedis) {
           },
         })),
       );
-      const plans = await rows<MigrationJob>(`SELECT id,cursor,retry_generation FROM wordpress_migrations
+      const plans = await rows<MigrationJob>(`SELECT id,source_cursor AS sourceCursor,retry_generation FROM wordpress_migrations
         WHERE state IN ('pending','running') ORDER BY id LIMIT 10`);
       await backfills.addBulk(
         plans.map((data) => ({
           name: 'import',
           data,
           opts: {
-            jobId: `backfill-${data.id}-${data.cursor}-${data.retry_generation}`,
+            jobId: `backfill-${data.id}-${data.sourceCursor}-${data.retry_generation}`,
             attempts: 4,
             backoff: { type: 'exponential', delay: 30_000 },
             removeOnComplete: { age: 3600 },
