@@ -59,6 +59,14 @@ export function WordPressAdmin({ api, token, canEdit }: { api: AdminApi; token?:
   const [busy, setBusy] = useState(false);
   const [message, setMessage] = useState('');
   const [selected, setSelected] = useState<string[]>([]);
+  const [customRange, setCustomRange] = useState<{ startDate: string; endDate: string }>();
+  const today = new Date().toISOString().slice(0, 10);
+  const earliestDate = new Date(Date.parse(today) - 29 * 86_400_000).toISOString().slice(0, 10);
+  const sevenDayRange = {
+    startDate: new Date(Date.parse(today) - 6 * 86_400_000).toISOString().slice(0, 10),
+    endDate: today,
+  };
+  const range = customRange ?? sevenDayRange;
   useEffect(() => {
     if (!token) return;
     let current = true;
@@ -126,8 +134,7 @@ export function WordPressAdmin({ api, token, canEdit }: { api: AdminApi; token?:
     const form = new FormData(event.currentTarget);
     void perform(async () => {
       const result = await api<{ id: number }>('wordpress/migrations', token, 'POST', {
-        startDate: form.get('startDate'),
-        endDate: form.get('endDate'),
+        ...range,
         categories: String(form.get('categories') ?? '')
           .split(',')
           .map((name) => name.trim())
@@ -138,12 +145,10 @@ export function WordPressAdmin({ api, token, canEdit }: { api: AdminApi; token?:
         concurrency: Number(form.get('concurrency')),
         publishMode: form.get('publishMode'),
       });
-      return `Backfill #${result.id} queued.`;
+      return `Backfill #${result.id} queued for ${range.startDate} to ${range.endDate} (UTC).`;
     });
   }
   if (!token) return <p className="panel empty">Sign in to view WordPress destinations.</p>;
-  const today = new Date().toISOString().slice(0, 10);
-  const first = new Date(Date.parse(today) - 29 * 86400000).toISOString().slice(0, 10);
   const verified = data?.destinations.filter((item) => item.enabled && item.verified_at) ?? [];
   const ready = canEdit ? (data?.publications ?? []).filter((item) =>
     item.action === 'draft' && item.status === 'synced' && !item.removed_at) : [];
@@ -337,17 +342,41 @@ export function WordPressAdmin({ api, token, canEdit }: { api: AdminApi; token?:
           )}
         </div>
       </Panel>
-      <Panel title="30-day WordPress backfill" icon={<Globe />}>
+      <Panel title="WordPress backfill" icon={<Globe />}>
         {canEdit && (
           <form className="config-form" onSubmit={startMigration}>
             <div className="config-grid">
               <label>
+                Date range
+                <select
+                  value={customRange ? 'custom' : 'last7'}
+                  onChange={(event) => setCustomRange(event.target.value === 'custom' ? range : undefined)}
+                >
+                  <option value="last7">Last 7 days</option>
+                  <option value="custom">Custom date range</option>
+                </select>
+              </label>
+              <label>
                 Start date (UTC)
-                <input name="startDate" type="date" min={first} max={today} defaultValue={first} required />
+                <input
+                  type="date"
+                  min={earliestDate}
+                  max={range.endDate || today}
+                  value={range.startDate}
+                  onChange={(event) => setCustomRange({ ...range, startDate: event.target.value })}
+                  required
+                />
               </label>
               <label>
                 End date (UTC)
-                <input name="endDate" type="date" min={first} max={today} defaultValue={today} required />
+                <input
+                  type="date"
+                  min={range.startDate || earliestDate}
+                  max={today}
+                  value={range.endDate}
+                  onChange={(event) => setCustomRange({ ...range, endDate: event.target.value })}
+                  required
+                />
               </label>
               <label>
                 Category names, comma-separated
@@ -388,6 +417,7 @@ export function WordPressAdmin({ api, token, canEdit }: { api: AdminApi; token?:
                 ))}
               </fieldset>
             </div>
+            <p>Choose dates within the last 30 UTC calendar days. Both dates are included.</p>
             <button className="primary" disabled={busy || !data?.enabled || !verified.length}>
               Start backfill
             </button>
