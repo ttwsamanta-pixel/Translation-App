@@ -620,10 +620,21 @@ function Catalog({
   const [article, setArticle] = useState<Row>();
   const [tick, setTick] = useState(0);
   const [testingProvider, setTestingProvider] = useState<Row['id']>();
+  const [selectedJobs, setSelectedJobs] = useState<number[]>([]);
+  const [approving, setApproving] = useState(false);
   const canManage = demo || translationManagers.includes(session?.role ?? '');
   const canManageDomains = demo || domainManagers.includes(session?.role ?? '');
   const canManageUsers = !demo && accountManagers.includes(session?.role ?? '');
   const canEdit = demo || contentEditors.includes(session?.role ?? '');
+  const mayDelete = !demo && ({
+    domains: canManageDomains, languages: canManageDomains, groups: canManage,
+    providers: canManageUsers, users: canManageUsers, articles: canEdit, jobs: canEdit,
+    memory: canManage, redirects: siteManagers.includes(session?.role ?? ''),
+  } as Record<string, boolean>)[page];
+  const reviewIds = page === 'jobs' && canEdit
+    ? items.filter((row) => row.state === 'review').map((row) => Number(row.id)) : [];
+  const approvedSelection = selectedJobs.filter((id) => reviewIds.includes(id));
+  useEffect(() => { setSelectedJobs([]); }, [source, query, status, offset]);
   useEffect(() => {
     if (demo) {
       const records = previewLists[source] ?? [];
@@ -669,10 +680,51 @@ function Catalog({
         if (!result.changed) throw new Error('The job is no longer eligible for this action.');
       }
       notice(demo ? 'Sample job updated for this preview.' : 'Translation job updated.');
+      setSelectedJobs((ids) => ids.filter((id) => id !== Number(row.id)));
       setTick((n) => n + 1);
     } catch (err) {
       setError((err as Error).message);
     }
+  }
+  async function approveSelected() {
+    if (!approvedSelection.length || !window.confirm(`Approve ${approvedSelection.length} selected translations? ` +
+      'They will follow each destination’s publishing mode.')) return;
+    setApproving(true);
+    try {
+      if (demo) {
+        for (const row of items.filter((row) => approvedSelection.includes(Number(row.id))))
+          savePreview('jobs', { ...row, state: 'published' });
+        notice(`Approved ${approvedSelection.length} sample jobs.`);
+      } else {
+        const result = await api<{ approved: number[]; skipped: number[] }>('jobs/approve', session?.token, 'POST', { ids: approvedSelection });
+        notice(`Approved ${result.approved.length} jobs. Skipped ${result.skipped.length}.`);
+      }
+      setSelectedJobs([]);
+      setTick((n) => n + 1);
+    } catch (err) {
+      setError((err as Error).message);
+      setTick((n) => n + 1);
+    } finally { setApproving(false); }
+  }
+  async function removeRecord(row: Row) {
+    const detail = ({
+      domains: 'This removes the domain from this app and stops its translation routing. Existing WordPress posts stay on the site.',
+      articles: 'This stops routing the source article and withdraws its translations.',
+      jobs: 'This cancels the job and withdraws its translation if published.',
+    } as Record<string, string>)[page] ?? 'This removes the selected item.';
+    if (!window.confirm(`Delete ${String(row.hostname ?? row.name ?? row.title ?? row.email ?? 'this record')}? ${detail}`)) return;
+    try {
+      const request = page === 'redirects'
+        ? { path: 'redirects', body: { domainId: row.domain_id, oldPath: row.old_path } }
+        : page === 'memory'
+          ? { path: 'memory', body: { hash: row.source_hash, source: row.source_language, target: row.target_language, providerId: row.provider_id } }
+          : { path: `records/${page}/${row.id}`, body: undefined };
+      const result = await api<{ changed: boolean }>(request.path, session?.token, 'DELETE', request.body);
+      if (!result.changed) throw new Error('This item has already been removed.');
+      notice('Item deleted.');
+      if (items.length === 1 && offset > 1) setOffset((n) => n - 1);
+      setTick((n) => n + 1);
+    } catch (err) { setError((err as Error).message); }
   }
   if (article)
     return (
@@ -829,7 +881,7 @@ function Catalog({
     (page === 'domains' && canManageDomains) ||
     (page === 'users' && canManageUsers) ||
     (page === 'jobs' && canEdit) ||
-    ['seo', 'rss'].includes(page);
+    ['seo', 'rss'].includes(page) || mayDelete;
   return (
     <section className="panel catalog">
       <div className="catalog-tools">
@@ -891,6 +943,11 @@ function Catalog({
             Add language
           </button>
         )}
+        {reviewIds.length > 0 && (
+          <button className="primary" disabled={approving || !approvedSelection.length} onClick={() => void approveSelected()}>
+            Approve selected{approvedSelection.length ? ` (${approvedSelection.length})` : ''}
+          </button>
+        )}
       </div>
       {error && (
         <p role="alert" className="form-error">
@@ -898,10 +955,21 @@ function Catalog({
         </p>
       )}
       <Table
-        headings={[...fields.map(([, heading]) => heading), ...(showActions ? ['Actions'] : [])]}
+        headings={[
+          ...(reviewIds.length ? [<input type="checkbox" aria-label="Select all jobs awaiting approval on this page"
+            checked={approvedSelection.length === reviewIds.length} disabled={approving}
+            onChange={(event) => setSelectedJobs(event.target.checked ? reviewIds : [])} />] : []),
+          ...fields.map(([, heading]) => heading), ...(showActions ? ['Actions'] : []),
+        ]}
         rows={items.map((row) => [
+          ...(reviewIds.length ? [row.state === 'review' && <input type="checkbox" aria-label={`Select job ${row.id}`}
+            checked={approvedSelection.includes(Number(row.id))} disabled={approving}
+            onChange={(event) => setSelectedJobs((ids) => event.target.checked ? [...ids, Number(row.id)] : ids.filter((id) => id !== Number(row.id)))} />] : []),
           ...fields.map(([key]) => format(key, row)),
-          ...(showActions ? [actions(row)] : []),
+          ...(showActions ? [<div className="config-section">{actions(row)}
+            {mayDelete && !(page === 'users' && row.email === session?.email) &&
+              <button className="text-button" onClick={() => void removeRecord(row)}>Delete</button>}
+          </div>] : []),
         ])}
       />
       {(more || offset > 1) && (

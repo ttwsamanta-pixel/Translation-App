@@ -389,6 +389,21 @@ export function WebsiteEditor({
                   ))}
                 </select>
               </label>
+              {revision && revision !== data.publishedVersion && (
+                <button className="text-button" disabled={busy} onClick={() => {
+                  if (!window.confirm(`Delete website version #${revision}?`)) return;
+                  void perform(async () => {
+                    await api(`website/versions/${revision}`, token, 'DELETE');
+                    const remaining = data.versions.filter((version) => version.id !== revision);
+                    setData({ ...data, versions: remaining });
+                    setDraft(data.design);
+                    setRevision(data.publishedVersion);
+                    setDirty(false);
+                    setPreview('');
+                    setNotice('Website version deleted.');
+                  });
+                }}>Delete version</button>
+              )}
               <form
                 className="config-form"
                 key={String(revision) + ':' + tick}

@@ -3,6 +3,7 @@ import {
   Body,
   ConflictException,
   Controller,
+  Delete,
   ForbiddenException,
   Get,
   NotFoundException,
@@ -85,6 +86,15 @@ export async function authorize(request: Request, roles?: string[]) {
 }
 
 const idSchema = z.coerce.number().int().positive().max(4_294_967_295);
+const removable = {
+  domains: { table: 'domains', roles: domainManagers },
+  languages: { table: 'languages', roles: domainManagers },
+  groups: { table: 'translation_groups', roles: managers },
+  providers: { table: 'translation_providers', roles: accountManagers },
+  users: { table: 'users', roles: accountManagers },
+  articles: { table: 'articles', roles: editors },
+  jobs: { table: 'translation_jobs', roles: editors },
+} as const;
 const userSchema = z.object({
   email: z
     .email()
@@ -156,10 +166,10 @@ const ruleSchema = z
 async function checkRuleTargets(rule: z.infer<typeof ruleSchema>) {
   const [match] = await rows<{ valid: number }>(
     `SELECT
-    (? IS NULL OR EXISTS (SELECT 1 FROM translation_groups WHERE id=?)) AND
-    (? IS NULL OR EXISTS (SELECT 1 FROM domains WHERE id=?)) AND
-    (? IS NULL OR EXISTS (SELECT 1 FROM translation_providers WHERE id=?)) AND
-    (? IS NULL OR EXISTS (SELECT 1 FROM translation_providers WHERE id=?)) valid`,
+    (? IS NULL OR EXISTS (SELECT 1 FROM translation_groups WHERE id=? AND removed_at IS NULL)) AND
+    (? IS NULL OR EXISTS (SELECT 1 FROM domains WHERE id=? AND removed_at IS NULL)) AND
+    (? IS NULL OR EXISTS (SELECT 1 FROM translation_providers WHERE id=? AND removed_at IS NULL)) AND
+    (? IS NULL OR EXISTS (SELECT 1 FROM translation_providers WHERE id=? AND removed_at IS NULL)) valid`,
     [
       rule.group_id,
       rule.group_id,
@@ -313,40 +323,114 @@ function parse<T>(schema: z.ZodType<T>, value: unknown): T {
 
 const lists = {
   articles:
-    "SELECT id,source_post_id,title,category,content_type,status,published_at,modified_at FROM articles WHERE (title LIKE ? OR source_post_id LIKE ?) AND (?='' OR status=?) ORDER BY id DESC",
+    "SELECT id,source_post_id,title,category,content_type,status,published_at,modified_at FROM articles WHERE removed_at IS NULL AND (title LIKE ? OR source_post_id LIKE ?) AND (?='' OR status=?) ORDER BY id DESC",
   jobs: `SELECT j.id,a.title,d.hostname,l.name language,p.name provider,j.state,j.error_code,j.created_at FROM translation_jobs j
     JOIN articles a ON a.id=j.article_id JOIN domains d ON d.id=j.domain_id JOIN languages l ON l.id=d.language_id JOIN translation_providers p ON p.id=j.provider_id
-    WHERE (a.title LIKE ? OR CAST(j.id AS CHAR) LIKE ?) AND (?='' OR j.state=?) ORDER BY j.id DESC`,
+    WHERE j.removed_at IS NULL AND a.removed_at IS NULL AND (a.title LIKE ? OR CAST(j.id AS CHAR) LIKE ?) AND (?='' OR j.state=?) ORDER BY j.id DESC`,
   domains: `SELECT d.*, l.name language,l.code,g.name group_name,p.name provider,r.provider_id,r.fallback_provider_id,r.priority,
       COALESCE(d.daily_limit,g.daily_limit) effective_limit FROM domains d
     JOIN languages l ON l.id=d.language_id JOIN translation_groups g ON g.id=d.group_id
     LEFT JOIN domain_routing r ON r.domain_id=d.id JOIN translation_providers p ON p.id=COALESCE(r.provider_id,g.provider_id)
-    WHERE (d.hostname LIKE ? OR l.name LIKE ?) AND (?='' OR d.enabled=?) ORDER BY d.id`,
-  groups: `SELECT g.*,p.name provider,f.name fallback,(SELECT COUNT(*) FROM domains WHERE group_id=g.id) domains
+    WHERE d.removed_at IS NULL AND (d.hostname LIKE ? OR l.name LIKE ?) AND (?='' OR d.enabled=?) ORDER BY d.id`,
+  groups: `SELECT g.*,p.name provider,f.name fallback,(SELECT COUNT(*) FROM domains WHERE group_id=g.id AND removed_at IS NULL) domains
     FROM translation_groups g JOIN translation_providers p ON p.id=g.provider_id LEFT JOIN translation_providers f ON f.id=g.fallback_provider_id
-    WHERE (g.name LIKE ? OR p.name LIKE ?) AND (?='' OR g.enabled=?) ORDER BY g.priority,g.id`,
+    WHERE g.removed_at IS NULL AND (g.name LIKE ? OR p.name LIKE ?) AND (?='' OR g.enabled=?) ORDER BY g.priority,g.id`,
   providers: `SELECT p.id,p.name,p.adapter,p.model,p.enabled,p.cost_inr_per_million,
     policy.requests_per_minute,policy.requests_per_day,policy.concurrent_requests,
     EXISTS(SELECT 1 FROM provider_credentials c WHERE c.provider_id=p.id) has_stored_key
     FROM translation_providers p LEFT JOIN provider_policies policy ON policy.provider_id=p.id
-    WHERE (p.name LIKE ? OR p.adapter LIKE ?) AND (?='' OR p.enabled=?) ORDER BY p.id`,
+    WHERE p.removed_at IS NULL AND (p.name LIKE ? OR p.adapter LIKE ?) AND (?='' OR p.enabled=?) ORDER BY p.id`,
   languages:
-    "SELECT id,name,code FROM languages WHERE (name LIKE ? OR code LIKE ?) AND (?='' OR code=?) ORDER BY name",
+    "SELECT id,name,code FROM languages WHERE removed_at IS NULL AND (name LIKE ? OR code LIKE ?) AND (?='' OR code=?) ORDER BY name",
   memory:
     "SELECT source_hash,source_language,target_language,provider_id,LEFT(translated_text,160) sample,created_at FROM translation_memory WHERE (source_language LIKE ? OR target_language LIKE ?) AND (?='' OR target_language=?) ORDER BY created_at DESC",
   users:
-    "SELECT id,email,role,enabled FROM users WHERE (email LIKE ? OR role LIKE ?) AND (?='' OR role=?) ORDER BY id",
+    "SELECT id,email,role,enabled FROM users WHERE removed_at IS NULL AND (email LIKE ? OR role LIKE ?) AND (?='' OR role=?) ORDER BY id",
   redirects:
     "SELECT r.domain_id,d.hostname,r.old_path,r.new_path FROM redirects r JOIN domains d ON d.id=r.domain_id WHERE (r.old_path LIKE ? OR d.hostname LIKE ?) AND (?='' OR d.hostname=?) ORDER BY d.id",
   logs: "SELECT request_id,article_id,created_at FROM webhook_logs WHERE (request_id LIKE ? OR CAST(article_id AS CHAR) LIKE ?) AND (?='' OR CAST(article_id AS CHAR)=?) ORDER BY created_at DESC",
   activity: `SELECT a.id,u.email,a.method,a.path,a.status,a.created_at FROM admin_activity a JOIN users u ON u.id=a.user_id
     WHERE (u.email LIKE ? OR a.path LIKE ?) AND (?='' OR CAST(a.status AS CHAR)=?) ORDER BY a.id DESC`,
   taxonomy:
-    "SELECT category,COUNT(*) articles FROM articles WHERE (category LIKE ? OR title LIKE ?) AND (?='' OR category=?) GROUP BY category ORDER BY articles DESC",
+    "SELECT category,COUNT(*) articles FROM articles WHERE removed_at IS NULL AND (category LIKE ? OR title LIKE ?) AND (?='' OR category=?) GROUP BY category ORDER BY articles DESC",
 } as const;
 
 @Controller('api/v1')
 export class AdminController {
+  @Delete('records/:resource/:id')
+  async removeRecord(@Req() request: Request, @Param('resource') name: string, @Param('id') value: string) {
+    if (!Object.hasOwn(removable, name)) throw new NotFoundException();
+    const { table, roles: access } = removable[name as keyof typeof removable];
+    const actor = await authorize(request, access);
+    const id = parse(idSchema, value);
+    return transaction(async (conn) => {
+      const [record] = await rows<{ id: number; role?: string; article_id?: number }>(
+        `SELECT id${name === 'users' ? ',role' : name === 'jobs' ? ',article_id' : ''}
+         FROM ${table} WHERE id=? AND removed_at IS NULL${name === 'jobs' ? '' : ' FOR UPDATE'}`, [id], conn,
+      );
+      if (!record) return { changed: false };
+      if (name === 'users' && (id === actor.id || (actor.role !== 'super_admin' && accountManagers.includes(record.role ?? ''))))
+        throw new ForbiddenException('This account cannot be deleted.');
+      const dependency = {
+        languages: "SELECT id FROM domains WHERE language_id=? AND removed_at IS NULL",
+        groups: "SELECT id FROM domains WHERE group_id=? AND removed_at IS NULL UNION ALL SELECT id FROM distribution_rules WHERE group_id=? AND removed_at IS NULL",
+        providers: `SELECT id FROM translation_groups WHERE ? IN (provider_id,fallback_provider_id) AND removed_at IS NULL
+          UNION ALL SELECT domain_id FROM domain_routing r JOIN domains d ON d.id=r.domain_id
+            WHERE ? IN (r.provider_id,r.fallback_provider_id) AND d.removed_at IS NULL
+          UNION ALL SELECT id FROM distribution_rules WHERE ? IN (provider_id,fallback_provider_id) AND removed_at IS NULL
+          UNION ALL SELECT id FROM translation_jobs WHERE ? IN (provider_id,fallback_provider_id) AND state IN ('pending','processing','retrying')`,
+      }[name as 'languages' | 'groups' | 'providers'];
+      if (dependency && (await rows(dependency + ' LIMIT 1', Array.from({ length: dependency.split('?').length - 1 }, () => id), conn)).length)
+        throw new ConflictException('Reassign the records that still use this item before deleting it.');
+
+      if (name === 'articles' || name === 'jobs') {
+        if (record.article_id) await rows('SELECT id FROM articles WHERE id=? FOR UPDATE', [record.article_id], conn);
+        const key = name === 'articles' ? 'article_id' : 'job_id';
+        await execute(
+          `UPDATE translation_jobs SET state='cancelled',generation=generation+1
+           WHERE ${name === 'articles' ? 'article_id' : 'id'}=? AND state IN ('pending','processing','retrying','review','published')`,
+          [id],
+          conn,
+        );
+        await execute(`UPDATE article_translations SET state='archived' WHERE ${key}=? AND state<>'archived'`, [id], conn);
+      }
+      const extra = ['domains', 'groups', 'providers', 'users'].includes(name) ? ',enabled=0'
+        : name === 'articles' ? ",status='withdrawn'" : '';
+      const result = await execute(`UPDATE ${table} SET removed_at=UTC_TIMESTAMP()${extra} WHERE id=? AND removed_at IS NULL`, [id], conn);
+      if (['domains','articles','jobs'].includes(name)) await refreshWebsiteCache(0, conn);
+      return { changed: Boolean(result.affectedRows) };
+    });
+  }
+
+  @Delete('distribution/rules/:id')
+  async removeRule(@Req() request: Request, @Param('id') value: string) {
+    await authorize(request, managers);
+    const result = await execute('UPDATE distribution_rules SET enabled=0,removed_at=UTC_TIMESTAMP() WHERE id=? AND removed_at IS NULL',
+      [parse(idSchema, value)]);
+    return { changed: Boolean(result.affectedRows) };
+  }
+
+  @Delete('redirects')
+  async removeRedirect(@Req() request: Request, @Body() body: unknown) {
+    await authorize(request, siteManagers);
+    const target = parse(z.object({ domainId: idSchema, oldPath: z.string().min(1).max(500) }), body);
+    return transaction(async (conn) => {
+      const result = await execute('DELETE FROM redirects WHERE domain_id=? AND old_path=?', [target.domainId, target.oldPath], conn);
+      if (result.affectedRows) await refreshWebsiteCache(target.domainId, conn);
+      return { changed: Boolean(result.affectedRows) };
+    });
+  }
+
+  @Delete('memory')
+  async removeMemory(@Req() request: Request, @Body() body: unknown) {
+    await authorize(request, managers);
+    const key = parse(z.object({ hash: z.string().regex(/^[a-f0-9]{64}$/), source: z.string().max(16),
+      target: z.string().max(16), providerId: idSchema }), body);
+    const result = await execute('DELETE FROM translation_memory WHERE source_hash=? AND source_language=? AND target_language=? AND provider_id=?',
+      [key.hash, key.source, key.target, key.providerId]);
+    return { changed: Boolean(result.affectedRows) };
+  }
+
   @Get('usage/breakdown')
   async usageBreakdown(@Req() request: Request, @Query('group') group = 'day', @Query('days') daysParam = '30') {
     await authorize(request);
@@ -481,15 +565,35 @@ export class AdminController {
     await authorize(request, editors);
     const id = parse(idSchema, value);
     const { action } = parse(z.object({ action: z.enum(['retry', 'cancel', 'approve', 'unpublish']) }), body);
+    return this.changeJob(id, action);
+  }
+
+  @Post('jobs/approve')
+  async approveJobs(@Req() request: Request, @Body() body: unknown) {
+    await authorize(request, editors);
+    const { ids } = parse(z.object({ ids: z.array(idSchema).min(1).max(50) }), body);
+    const approved: number[] = [];
+    const skipped: number[] = [];
+    for (const id of new Set(ids)) {
+      const result = await this.changeJob(id, 'approve');
+      (result.changed ? approved : skipped).push(id);
+    }
+    return { approved, skipped };
+  }
+
+  private async changeJob(id: number, action: 'retry' | 'cancel' | 'approve' | 'unpublish') {
     if (action === 'retry' || action === 'cancel') {
       const result =
         action === 'retry'
           ? await execute(
-              "UPDATE translation_jobs SET state='pending',generation=generation+1,error_code=NULL WHERE id=? AND state IN ('failed','cancelled','skipped')",
+              `UPDATE translation_jobs j JOIN articles a ON a.id=j.article_id JOIN domains d ON d.id=j.domain_id
+               SET j.state='pending',j.generation=j.generation+1,j.error_code=NULL
+               WHERE j.id=? AND j.removed_at IS NULL AND a.removed_at IS NULL AND d.removed_at IS NULL
+               AND j.state IN ('failed','cancelled','skipped')`,
               [id],
             )
           : await execute(
-              "UPDATE translation_jobs SET state='cancelled' WHERE id=? AND state IN ('pending','processing','retrying')",
+              "UPDATE translation_jobs SET state='cancelled' WHERE id=? AND removed_at IS NULL AND state IN ('pending','processing','retrying')",
               [id],
             );
       return { changed: Boolean(result.affectedRows) };
@@ -500,16 +604,17 @@ export class AdminController {
         [id],
         conn,
       );
-      if (!link) throw new NotFoundException();
+      if (!link) return { changed: false };
       await rows('SELECT id FROM articles WHERE id=? FOR UPDATE', [link.article_id], conn);
       const [job] = await rows<{ domain_id: number; state: string; eligible: number }>(
         `SELECT j.domain_id,j.state,
         (d.enabled AND g.enabled AND a.status='publish' AND a.current_hash=j.source_hash) eligible
         FROM translation_jobs j JOIN articles a ON a.id=j.article_id JOIN domains d ON d.id=j.domain_id
-        JOIN translation_groups g ON g.id=d.group_id WHERE j.id=? FOR UPDATE`,
+        JOIN translation_groups g ON g.id=d.group_id WHERE j.id=? AND j.removed_at IS NULL FOR UPDATE`,
         [id],
         conn,
       );
+      if (!job) return { changed: false };
       if (action === 'approve' && job.state === 'review' && job.eligible) {
         const [translation] = await rows<{ id: number }>(
           "SELECT id FROM article_translations WHERE job_id=? AND state='review'",
@@ -562,10 +667,10 @@ export class AdminController {
   async domainOptions(@Req() request: Request) {
     await authorize(request, domainManagers);
     const [languages, groups, providers] = await Promise.all([
-      rows('SELECT id,name,code FROM languages ORDER BY name,code'),
+      rows('SELECT id,name,code FROM languages WHERE removed_at IS NULL ORDER BY name,code'),
       rows(`SELECT g.id,g.name,g.daily_limit,p.name provider FROM translation_groups g
-        JOIN translation_providers p ON p.id=g.provider_id ORDER BY g.name`),
-      rows('SELECT id,name FROM translation_providers ORDER BY name'),
+        JOIN translation_providers p ON p.id=g.provider_id WHERE g.removed_at IS NULL ORDER BY g.name`),
+      rows('SELECT id,name FROM translation_providers WHERE removed_at IS NULL ORDER BY name'),
     ]);
     return { languages, groups, providers };
   }
@@ -576,10 +681,10 @@ export class AdminController {
     const [rules, domains, groups, providers, categories] = await Promise.all([
       rows(`SELECT r.*,COALESCE(a.used,0) used FROM distribution_rules r
         LEFT JOIN distribution_allocations a ON a.rule_id=r.id AND a.utc_day=UTC_DATE()
-        ORDER BY r.priority,r.id`),
-      rows('SELECT id,hostname name FROM domains ORDER BY hostname'),
-      rows('SELECT id,name FROM translation_groups ORDER BY name'),
-      rows('SELECT id,name FROM translation_providers ORDER BY name'),
+        WHERE r.removed_at IS NULL ORDER BY r.priority,r.id`),
+      rows('SELECT id,hostname name FROM domains WHERE removed_at IS NULL ORDER BY hostname'),
+      rows('SELECT id,name FROM translation_groups WHERE removed_at IS NULL ORDER BY name'),
+      rows('SELECT id,name FROM translation_providers WHERE removed_at IS NULL ORDER BY name'),
       rows(`SELECT CONVERT(name USING utf8mb4) COLLATE utf8mb4_0900_ai_ci AS name FROM wordpress_categories UNION DISTINCT
         SELECT CONVERT(c.name USING utf8mb4) COLLATE utf8mb4_0900_ai_ci
         FROM articles a JOIN article_versions v ON v.article_id=a.id AND v.source_hash=a.current_hash
@@ -652,7 +757,7 @@ export class AdminController {
     await checkRuleTargets(rule);
     const updated = await execute(
       `UPDATE distribution_rules SET category=?,group_id=?,domain_id=?,daily_limit=?,priority=?,
-      provider_id=?,fallback_provider_id=?,enabled=? WHERE id=?`,
+      provider_id=?,fallback_provider_id=?,enabled=? WHERE id=? AND removed_at IS NULL`,
       [...Object.values(rule), parse(idSchema, value)],
     );
     if (!updated.affectedRows) throw new NotFoundException();
@@ -664,9 +769,9 @@ export class AdminController {
     await authorize(request, siteManagers);
     const [[current], versions, domains, languages, overrides, translations] = await Promise.all([
       rows<{ published_version: number | null }>('SELECT published_version FROM website_settings WHERE id=1'),
-      rows('SELECT id,created_at FROM website_versions ORDER BY id DESC LIMIT 100'),
-      rows('SELECT id,hostname name,language_id,origin FROM domains ORDER BY hostname'),
-      rows('SELECT id,name,code FROM languages ORDER BY name'),
+      rows('SELECT id,created_at FROM website_versions WHERE removed_at IS NULL ORDER BY id DESC LIMIT 100'),
+      rows('SELECT id,hostname name,language_id,origin FROM domains WHERE removed_at IS NULL ORDER BY hostname'),
+      rows('SELECT id,name,code FROM languages WHERE removed_at IS NULL ORDER BY name'),
       rows('SELECT domain_id,configuration FROM website_domain_overrides'),
       rows('SELECT language_id,translations FROM static_translations'),
     ]);
@@ -689,7 +794,7 @@ export class AdminController {
   @Get('website/versions/:id')
   async version(@Req() request: Request, @Param('id') value: string) {
     await authorize(request, siteManagers);
-    const [version] = await rows('SELECT id,configuration FROM website_versions WHERE id=?', [
+    const [version] = await rows('SELECT id,configuration FROM website_versions WHERE id=? AND removed_at IS NULL', [
       parse(idSchema, value),
     ]);
     if (!version) throw new NotFoundException();
@@ -710,20 +815,34 @@ export class AdminController {
   async publishVersion(@Req() request: Request, @Param('id') value: string) {
     await authorize(request, siteManagers);
     const id = parse(idSchema, value);
-    const [version] = await rows('SELECT id FROM website_versions WHERE id=?', [id]);
-    if (!version) throw new NotFoundException();
     await transaction(async (conn) => {
+      await rows('SELECT id FROM website_settings WHERE id=1 FOR UPDATE', [], conn);
+      const [version] = await rows('SELECT id FROM website_versions WHERE id=? AND removed_at IS NULL FOR UPDATE', [id], conn);
+      if (!version) throw new NotFoundException();
       await execute('UPDATE website_settings SET published_version=? WHERE id=1', [id], conn);
       await refreshWebsiteCache(0, conn);
     });
     return { id };
   }
 
+  @Delete('website/versions/:id')
+  async removeVersion(@Req() request: Request, @Param('id') value: string) {
+    await authorize(request, siteManagers);
+    const id = parse(idSchema, value);
+    return transaction(async (conn) => {
+      const [settings] = await rows<{ published_version: number | null }>(
+        'SELECT published_version FROM website_settings WHERE id=1 FOR UPDATE', [], conn);
+      if (settings?.published_version === id) throw new ConflictException('Publish a different version before deleting this version.');
+      const result = await execute('UPDATE website_versions SET removed_at=UTC_TIMESTAMP() WHERE id=? AND removed_at IS NULL', [id], conn);
+      return { changed: Boolean(result.affectedRows) };
+    });
+  }
+
   @Put('website/overrides/:id')
   async saveOverride(@Req() request: Request, @Param('id') value: string, @Body() body: unknown) {
     await authorize(request, siteManagers);
     const id = parse(idSchema, value);
-    if (!(await rows('SELECT id FROM domains WHERE id=?', [id])).length) throw new NotFoundException();
+    if (!(await rows('SELECT id FROM domains WHERE id=? AND removed_at IS NULL', [id])).length) throw new NotFoundException();
     const design = parse(overrideSchema, body);
     await transaction(async (conn) => {
       await execute(
@@ -741,7 +860,7 @@ export class AdminController {
   async saveLabels(@Req() request: Request, @Param('id') value: string, @Body() body: unknown) {
     await authorize(request, siteManagers);
     const id = parse(idSchema, value);
-    if (!(await rows('SELECT id FROM languages WHERE id=?', [id])).length) throw new NotFoundException();
+    if (!(await rows('SELECT id FROM languages WHERE id=? AND removed_at IS NULL', [id])).length) throw new NotFoundException();
     const labels = parse(localizationSchema, body);
     await transaction(async (conn) => {
       await execute(
@@ -787,7 +906,7 @@ export class AdminController {
     const routing = parse(domainRoutingSchema, body);
     return transaction(async (conn) => {
       const [current] = await rows<{ language_id: number; origin: string }>(
-        'SELECT language_id,origin FROM domains WHERE id=? FOR UPDATE',
+        'SELECT language_id,origin FROM domains WHERE id=? AND removed_at IS NULL FOR UPDATE',
         [id],
         conn,
       );
@@ -848,7 +967,7 @@ export class AdminController {
     const hash = user.password ? passwordHash(user.password) : null;
     return transaction(async (conn) => {
       const locked = await rows<{ id: number; role: string; enabled: number }>(
-        'SELECT id,role,enabled FROM users WHERE id IN (?,?) ORDER BY id FOR UPDATE',
+        'SELECT id,role,enabled FROM users WHERE id IN (?,?) AND removed_at IS NULL ORDER BY id FOR UPDATE',
         [actor.id, id],
         conn,
       );
@@ -888,7 +1007,7 @@ export class AdminController {
     const result = await execute(
       `UPDATE translation_groups SET name=?,description=?,daily_limit=?,priority=?,enabled=?,
       provider_id=?,fallback_provider_id=?,concurrent_jobs=IF(?,?,concurrent_jobs),
-      job_attempts=COALESCE(?,job_attempts),retry_delay_seconds=COALESCE(?,retry_delay_seconds) WHERE id=?`,
+      job_attempts=COALESCE(?,job_attempts),retry_delay_seconds=COALESCE(?,retry_delay_seconds) WHERE id=? AND removed_at IS NULL`,
       [group.name, group.description, group.daily_limit, group.priority, group.enabled, group.provider_id,
         group.fallback_provider_id, group.concurrent_jobs !== undefined, group.concurrent_jobs ?? null,
         group.job_attempts ?? null, group.retry_delay_seconds ?? null, id],
@@ -994,7 +1113,7 @@ export class AdminController {
     }
     return transaction(async (conn) => {
       const [existing] = await rows<{ adapter: string }>(
-        'SELECT adapter FROM translation_providers WHERE id=? FOR UPDATE',
+        'SELECT adapter FROM translation_providers WHERE id=? AND removed_at IS NULL FOR UPDATE',
         [id],
         conn,
       );
@@ -1008,7 +1127,7 @@ export class AdminController {
       if (provider.api_key) await saveProviderKey(conn, id, provider.api_key);
       await saveProviderLimits(conn, id, provider);
       await execute(
-        'UPDATE translation_providers SET enabled=?,cost_inr_per_million=?,model=COALESCE(?,model) WHERE id=?',
+        'UPDATE translation_providers SET enabled=?,cost_inr_per_million=?,model=COALESCE(?,model) WHERE id=? AND removed_at IS NULL',
         [provider.enabled, provider.cost_inr_per_million, provider.model ?? null, id],
         conn,
       );

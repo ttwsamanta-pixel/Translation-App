@@ -3,6 +3,7 @@ import {
   Body,
   ConflictException,
   Controller,
+  Delete,
   Get,
   NotFoundException,
   Param,
@@ -54,7 +55,7 @@ export class WordPressController {
   @Get('migrations')
   async migrations(@Req() request: Request) {
     await authorize(request, domainManagers);
-    return { items: await rows('SELECT * FROM wordpress_migrations ORDER BY id DESC LIMIT 50') };
+    return { items: await rows('SELECT * FROM wordpress_migrations WHERE removed_at IS NULL ORDER BY id DESC LIMIT 50') };
   }
 
   @Post('migrations')
@@ -86,7 +87,7 @@ export class WordPressController {
     await authorize(request, accountManagers);
     const result = await execute(
       `UPDATE wordpress_migrations SET state='pending',error_code=NULL,retry_generation=retry_generation+1
-      WHERE id=? AND state='failed'`,
+      WHERE id=? AND removed_at IS NULL AND state='failed'`,
       [parse(id, migration)],
     );
     return { changed: Boolean(result.affectedRows) };
@@ -101,14 +102,16 @@ export class WordPressController {
         w.site_name,w.locale,w.retention_enabled,w.retention_days,w.grace_days,w.verified_at,w.last_success,w.last_error
         FROM domains d JOIN languages l ON l.id=d.language_id JOIN translation_groups g ON g.id=d.group_id
         LEFT JOIN domain_routing r ON r.domain_id=d.id JOIN translation_providers p ON p.id=COALESCE(r.provider_id,g.provider_id)
-        LEFT JOIN wordpress_destinations w ON w.domain_id=d.id ORDER BY d.hostname`),
+        LEFT JOIN wordpress_destinations w ON w.domain_id=d.id AND w.removed_at IS NULL
+        WHERE d.removed_at IS NULL ORDER BY d.hostname`),
       rows(`SELECT w.article_id,w.domain_id,d.hostname,l.code,a.title,t.job_id,p.name provider,w.action,w.status,w.attempts,
-        w.error_code,w.remote_url,w.updated_at,w.remote_media_id
+        w.error_code,w.remote_url,w.updated_at,w.remote_media_id,w.removed_at
         FROM wordpress_publications w JOIN domains d ON d.id=w.domain_id JOIN languages l ON l.id=d.language_id
         JOIN articles a ON a.id=w.article_id JOIN article_translations t ON t.id=w.translation_id
         JOIN translation_jobs j ON j.id=t.job_id JOIN translation_providers p ON p.id=COALESCE(
           (SELECT u.provider_id FROM provider_usage u WHERE u.job_id=j.id AND u.success=1 ORDER BY u.id DESC LIMIT 1),
           j.provider_id)
+        WHERE d.removed_at IS NULL AND (w.removed_at IS NULL OR w.status<>'removed')
         ORDER BY w.updated_at DESC LIMIT 100`),
     ]);
     return { enabled: process.env.WORDPRESS_PUBLISH_ENABLED === 'true', destinations, publications };
@@ -121,7 +124,7 @@ export class WordPressController {
     const config = parse(settings, body);
     return transaction(async (conn) => {
       const [record] = await rows<{ origin: string }>(
-        'SELECT origin FROM domains WHERE id=? FOR UPDATE',
+        'SELECT origin FROM domains WHERE id=? AND removed_at IS NULL FOR UPDATE',
         [domainId],
         conn,
       );
@@ -176,7 +179,7 @@ export class WordPressController {
         `INSERT INTO wordpress_destinations (domain_id,site_id,username,encrypted_password,enabled,publish_mode,retention_enabled,retention_days,grace_days,verified_at)
         VALUES (?,?,?,?,?,?,?,?,?,?) AS incoming ON DUPLICATE KEY UPDATE site_id=incoming.site_id,username=incoming.username,
         encrypted_password=incoming.encrypted_password,enabled=incoming.enabled,publish_mode=incoming.publish_mode,
-        retention_enabled=incoming.retention_enabled,retention_days=incoming.retention_days,grace_days=incoming.grace_days,verified_at=incoming.verified_at`,
+        retention_enabled=incoming.retention_enabled,retention_days=incoming.retention_days,grace_days=incoming.grace_days,verified_at=incoming.verified_at,removed_at=NULL`,
         [
           domainId,
           config.siteId,
@@ -245,11 +248,59 @@ export class WordPressController {
     @Param('article') article: string,
   ) {
     await authorize(request, accountManagers);
+    return this.queueDraft(parse(id, domain), parse(id, article));
+  }
+
+  @Post('publications/publish')
+  async publishDrafts(@Req() request: Request, @Body() body: unknown) {
+    await authorize(request, accountManagers);
+    const { items } = parse(z.object({ items: z.array(z.object({ domainId: id, articleId: id })).min(1).max(100) }), body);
+    const unique = new Map(items.map((item) => [item.domainId + ':' + item.articleId, item]));
+    let published = 0;
+    for (const item of unique.values()) {
+      if ((await this.queueDraft(item.domainId, item.articleId)).changed) published++;
+    }
+    return { published, skipped: unique.size - published };
+  }
+
+  @Delete('destinations/:domain')
+  async removeDestination(@Req() request: Request, @Param('domain') domain: string) {
+    await authorize(request, accountManagers);
+    const result = await execute(`UPDATE wordpress_destinations SET enabled=0,verified_at=NULL,removed_at=UTC_TIMESTAMP()
+      WHERE domain_id=? AND removed_at IS NULL`, [parse(id, domain)]);
+    return { changed: Boolean(result.affectedRows) };
+  }
+
+  @Delete('migrations/:migration')
+  async removeMigration(@Req() request: Request, @Param('migration') migration: string) {
+    await authorize(request, accountManagers);
+    const result = await execute(`UPDATE wordpress_migrations SET removed_at=UTC_TIMESTAMP(),
+      state=IF(state='pending','cancelled',state) WHERE id=? AND removed_at IS NULL AND state<>'running'`, [parse(id, migration)]);
+    if (!result.affectedRows) throw new ConflictException('Wait for the backfill to finish before deleting it.');
+    return { changed: true };
+  }
+
+  @Delete('publications/:domain/:article')
+  async removePublication(@Req() request: Request, @Param('domain') domain: string, @Param('article') article: string) {
+    await authorize(request, accountManagers);
+    const result = await execute(`UPDATE wordpress_publications p JOIN wordpress_destinations w ON w.domain_id=p.domain_id
+      SET p.removed_at=UTC_TIMESTAMP(),p.generation=p.generation+1,p.attempts=0,p.error_code=NULL,
+        p.status=IF(p.status='removed','removed','pending'),p.action='withdraw'
+      WHERE p.domain_id=? AND p.article_id=? AND p.removed_at IS NULL AND w.enabled=1 AND w.verified_at IS NOT NULL`,
+      [parse(id, domain), parse(id, article)]);
+    if (!result.affectedRows) throw new ConflictException('An enabled, verified destination is required to remove this WordPress post.');
+    return { changed: true };
+  }
+
+  private async queueDraft(domainId: number, articleId: number) {
     const result = await execute(
       `UPDATE wordpress_publications p JOIN wordpress_destinations w ON w.domain_id=p.domain_id
+      JOIN domains d ON d.id=p.domain_id JOIN articles a ON a.id=p.article_id
+      JOIN article_translations t ON t.id=p.translation_id
       SET p.action='publish',p.status='pending',p.generation=p.generation+1,p.attempts=0,p.error_code=NULL
-      WHERE p.domain_id=? AND p.article_id=? AND p.action='draft' AND p.status='synced' AND w.enabled=1 AND w.verified_at IS NOT NULL`,
-      [parse(id, domain), parse(id, article)],
+      WHERE p.domain_id=? AND p.article_id=? AND p.removed_at IS NULL AND p.action='draft' AND p.status='synced'
+        AND w.enabled=1 AND w.verified_at IS NOT NULL AND d.enabled=1 AND a.status='publish' AND t.state='published'`,
+      [domainId, articleId],
     );
     return { changed: Boolean(result.affectedRows) };
   }

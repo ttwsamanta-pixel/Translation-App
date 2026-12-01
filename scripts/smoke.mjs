@@ -245,7 +245,12 @@ if (process.env.ALLOW_MOCK_TRANSLATION === 'true' && !process.env.DEEPL_API_KEY)
     const { translation, job } = await awaitTranslation(event.articleId, 'review');
     const path = '/article/' + encodeURIComponent(translation.slug);
     assert.equal((await publicPage(path)).status, 404);
-    assert.equal((await patch('jobs/' + job.id, { action: 'approve' })).changed, true);
+    const bulk = await admin('jobs/approve', {
+      ...writeOptions,
+      method: 'POST',
+      body: JSON.stringify({ ids: [job.id, job.id, 4294967295] }),
+    });
+    assert.deepEqual(bulk, { approved: [job.id], skipped: [4294967295] });
     assert.equal((await publicPage(path)).status, 200);
     assert.equal((await patch('jobs/' + job.id, { action: 'unpublish' })).changed, true);
     assert.equal((await publicPage(path)).status, 404);
@@ -350,6 +355,11 @@ const viewerSession = await admin('auth/login', {
 const viewerHeaders = { Authorization: 'Bearer ' + viewerSession.token };
 assert.equal((await fetch(api + '/api/v1/overview', { headers: viewerHeaders })).status, 200);
 assert.equal((await fetch(api + '/api/v1/distribution/rules', { headers: viewerHeaders })).status, 403);
+assert.equal((await write('records/users/' + viewer.id, undefined, 'DELETE')).changed, true);
+assert.equal((await fetch(api + '/api/v1/overview', { headers: viewerHeaders })).status, 401);
+const language = await write('languages', { name: 'Smoke language', code: 'qaa' });
+assert.equal((await write('records/languages/' + language.id, undefined, 'DELETE')).changed, true);
+assert.ok(!(await admin('domain-options', options)).languages.some(({ id }) => id === language.id));
 console.log(
-  'Smoke test passed: signed ingestion and bulk replay handling, publication, website templates, localization, metadata, quotas, fallback and approval.',
+  'Smoke test passed: signed ingestion, publication, website templates, localization, quotas, bulk approval, and admin removal.',
 );

@@ -48,7 +48,8 @@ async function migrate(job: MigrationJob, lastAttempt: boolean) {
     if (!parsed.success) throw new WordPressError('wordpress_migration_window_expired', false);
     const plan = parsed.data;
     const { startDate, endDate, batchSize, categories } = plan;
-    await execute("UPDATE wordpress_migrations SET state='running' " + guard, identity);
+    const claimed = await execute("UPDATE wordpress_migrations SET state='running' " + guard, identity);
+    if (!claimed.affectedRows) return;
     const batch = await sourceBackfill(sourcePage, {
       startDate,
       endDate,
@@ -206,6 +207,7 @@ async function reconcile() {
     LEFT JOIN wordpress_publications existing ON existing.domain_id=t.domain_id AND existing.article_id=t.article_id
     LEFT JOIN wordpress_migration_jobs m ON m.job_id=t.job_id
     WHERE w.enabled=1 AND w.verified_at IS NOT NULL AND d.enabled=1 AND t.state='published' AND t.mock=0 AND a.status='publish'
+      AND existing.removed_at IS NULL
       AND (existing.action IS NULL OR existing.action<>'expire')
       AND (a.content_type='page' OR existing.article_id IS NOT NULL OR m.job_id IS NOT NULL
         OR (a.published_at >= UTC_TIMESTAMP() - INTERVAL 30 DAY AND t.updated_at >= w.verified_at))

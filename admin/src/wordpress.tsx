@@ -38,6 +38,7 @@ type Publication = {
   attempts: number;
   error_code?: string;
   updated_at: string;
+  removed_at?: string;
 };
 type Report = { enabled: boolean; destinations: Destination[]; publications: Publication[] };
 type Migration = {
@@ -57,6 +58,7 @@ export function WordPressAdmin({ api, token, canEdit }: { api: AdminApi; token?:
   const [tick, setTick] = useState(0);
   const [busy, setBusy] = useState(false);
   const [message, setMessage] = useState('');
+  const [selected, setSelected] = useState<string[]>([]);
   useEffect(() => {
     if (!token) return;
     let current = true;
@@ -91,6 +93,13 @@ export function WordPressAdmin({ api, token, canEdit }: { api: AdminApi; token?:
     } finally {
       setBusy(false);
     }
+  }
+  function remove(path: string, explanation: string) {
+    if (!window.confirm(explanation)) return;
+    void perform(async () => {
+      const result = await api<{ changed: boolean }>(path, token, 'DELETE');
+      return result.changed ? 'Deletion requested.' : 'Refresh the status.';
+    });
   }
   function save(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
@@ -136,6 +145,20 @@ export function WordPressAdmin({ api, token, canEdit }: { api: AdminApi; token?:
   const today = new Date().toISOString().slice(0, 10);
   const first = new Date(Date.parse(today) - 29 * 86400000).toISOString().slice(0, 10);
   const verified = data?.destinations.filter((item) => item.enabled && item.verified_at) ?? [];
+  const ready = canEdit ? (data?.publications ?? []).filter((item) =>
+    item.action === 'draft' && item.status === 'synced' && !item.removed_at) : [];
+  const draftKeys = ready.map((item) => item.domain_id + ':' + item.article_id);
+  const checked = ready.filter((item) => selected.includes(item.domain_id + ':' + item.article_id));
+  function publishSelected() {
+    if (!checked.length || !window.confirm(`Publish ${checked.length} selected drafts on their WordPress sites?`)) return;
+    void perform(async () => {
+      const result = await api<{ published: number; skipped: number }>('wordpress/publications/publish', token, 'POST', {
+        items: checked.map((item) => ({ domainId: item.domain_id, articleId: item.article_id })),
+      });
+      setSelected([]);
+      return `Queued ${result.published} drafts for publication. Skipped ${result.skipped}.`;
+    });
+  }
   return (
     <div className="dashboard">
       {message && (
@@ -226,6 +249,10 @@ export function WordPressAdmin({ api, token, canEdit }: { api: AdminApi; token?:
                               Test connection
                             </button>
                           )}
+                          {item.site_id && <button className="text-button" disabled={busy} onClick={() => {
+                            setEditing(undefined);
+                            remove(`wordpress/destinations/${item.id}`, `Delete the WordPress connection for ${item.hostname}? Existing WordPress posts stay on the site.`);
+                          }}>Delete connection</button>}
                         </div>
                       )}
                     </td>
@@ -405,6 +432,8 @@ export function WordPressAdmin({ api, token, canEdit }: { api: AdminApi; token?:
                         Retry backfill
                       </button>
                     )}
+                    {canEdit && migration.state !== 'running' && <button className="text-button" disabled={busy}
+                      onClick={() => remove(`wordpress/migrations/${migration.id}`, 'Delete this backfill run? Saved articles and existing translation jobs stay in the app.')}>Delete</button>}
                   </td>
                 </tr>
               ))}
@@ -412,11 +441,18 @@ export function WordPressAdmin({ api, token, canEdit }: { api: AdminApi; token?:
           </table>
         </div>
       </Panel>
-      <Panel title="Publication and cleanup history" icon={<Globe />}>
+      <Panel title="Publication and cleanup history" icon={<Globe />} action={draftKeys.length > 0 && (
+        <button className="primary" disabled={busy || !checked.length} onClick={publishSelected}>
+          Publish selected{checked.length ? ` (${checked.length})` : ''}
+        </button>
+      )}>
         <div className="table-scroll">
           <table>
             <thead>
               <tr>
+                {draftKeys.length > 0 && <th><input type="checkbox" aria-label="Select all synced WordPress drafts"
+                  checked={checked.length === draftKeys.length} disabled={busy}
+                  onChange={(event) => setSelected(event.target.checked ? draftKeys : [])} /></th>}
                 {[
                   'Article',
                   'Domain',
@@ -436,6 +472,14 @@ export function WordPressAdmin({ api, token, canEdit }: { api: AdminApi; token?:
             <tbody>
               {data?.publications.map((item) => (
                 <tr key={item.domain_id + ':' + item.article_id}>
+                  {draftKeys.length > 0 && <td>{draftKeys.includes(item.domain_id + ':' + item.article_id) && (
+                    <input type="checkbox" aria-label={`Select draft ${item.article_id} for ${item.hostname}`} disabled={busy}
+                      checked={selected.includes(item.domain_id + ':' + item.article_id)}
+                      onChange={(event) => {
+                        const key = item.domain_id + ':' + item.article_id;
+                        setSelected((ids) => event.target.checked ? [...ids, key] : ids.filter((value) => value !== key));
+                      }} />
+                  )}</td>}
                   <td>
                     #{item.article_id} {item.title}
                   </td>
@@ -486,6 +530,9 @@ export function WordPressAdmin({ api, token, canEdit }: { api: AdminApi; token?:
                         Publish draft
                       </button>
                     )}
+                    {canEdit && !item.removed_at && <button className="text-button" disabled={busy}
+                      onClick={() => remove(`wordpress/publications/${item.domain_id}/${item.article_id}`,
+                        `Delete this publication for ${item.hostname}? Its WordPress post will move to the Trash.`)}>Delete</button>}
                   </td>
                 </tr>
               ))}

@@ -49,14 +49,14 @@ export function Badge({ state }: { state: string }) {
   );
 }
 
-export function Table({ headings, rows }: { headings: string[]; rows: ReactNode[][] }) {
+export function Table({ headings, rows }: { headings: ReactNode[]; rows: ReactNode[][] }) {
   return (
     <div className="table-scroll">
       <table>
         <thead>
           <tr>
-            {headings.map((heading) => (
-              <th key={heading}>{heading}</th>
+            {headings.map((heading, index) => (
+              <th key={index}>{heading}</th>
             ))}
           </tr>
         </thead>

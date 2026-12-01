@@ -68,12 +68,13 @@ export async function distribute(
       (rule) => rule.domain_id === domain.id || rule.group_id === domain.group_id,
     );
     if (configuration.configured && !matching.length) continue;
-    const [prior] = await rows<{ id: number; source_hash: string }>(
-      'SELECT id,source_hash FROM translation_jobs WHERE article_id=? AND domain_id=? ORDER BY (source_hash=?) DESC,id DESC LIMIT 1',
+    const [prior] = await rows<{ id: number; source_hash: string; removed_at: Date | null }>(
+      'SELECT id,source_hash,removed_at FROM translation_jobs WHERE article_id=? AND domain_id=? ORDER BY (source_hash=?) DESC,id DESC LIMIT 1',
       [id, domain.id, hash],
       conn,
     );
     if (prior?.source_hash === hash) {
+      if (prior.removed_at) continue;
       await execute(
         `UPDATE translation_jobs SET state='pending',generation=generation+1,error_code=NULL
         WHERE id=? AND state IN ('skipped','published','review') AND NOT EXISTS
@@ -211,12 +212,13 @@ export async function storeArticle(
     conn,
   );
   const id = insert.insertId;
-  const [current] = await rows<{ current_hash: string; modified_at: Date }>(
-    'SELECT current_hash,modified_at FROM articles WHERE id=? FOR UPDATE',
+  const [current] = await rows<{ current_hash: string; modified_at: Date; removed_at: Date | null }>(
+    'SELECT current_hash,modified_at,removed_at FROM articles WHERE id=? FOR UPDATE',
     [id],
     conn,
   );
   if (receipt) await execute('UPDATE webhook_logs SET article_id=? WHERE request_id=?', [id, requestId], conn);
+  if (current.removed_at) return { articleId: id, created: 0, unchanged: true };
   if (modified < current.modified_at) return {
     articleId: id, created: migration && current.current_hash === hash
       ? await distribute(conn, id, hash, article, undefined, migration) : 0, stale: true,

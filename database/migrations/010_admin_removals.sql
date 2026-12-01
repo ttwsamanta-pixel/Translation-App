@@ -1,0 +1,12 @@
+ALTER TABLE domains ADD COLUMN removed_at DATETIME NULL;
+ALTER TABLE languages ADD COLUMN removed_at DATETIME NULL;
+ALTER TABLE translation_groups ADD COLUMN removed_at DATETIME NULL;
+ALTER TABLE translation_providers ADD COLUMN removed_at DATETIME NULL;
+ALTER TABLE users ADD COLUMN removed_at DATETIME NULL;
+ALTER TABLE articles ADD COLUMN removed_at DATETIME NULL;
+ALTER TABLE translation_jobs ADD COLUMN removed_at DATETIME NULL;
+ALTER TABLE distribution_rules ADD COLUMN removed_at DATETIME NULL;
+ALTER TABLE wordpress_destinations ADD COLUMN removed_at DATETIME NULL;
+ALTER TABLE wordpress_publications ADD COLUMN removed_at DATETIME NULL;
+ALTER TABLE wordpress_migrations ADD COLUMN removed_at DATETIME NULL;
+ALTER TABLE website_versions ADD COLUMN removed_at DATETIME NULL;

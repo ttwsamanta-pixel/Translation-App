@@ -106,6 +106,18 @@ export function DistributionRules({ api, token }: { api: AdminApi; token?: strin
       setBusy(false);
     }
   }
+  async function removeRule(rule: Rule) {
+    if (!window.confirm(`Delete the distribution rule for ${rule.category}?`)) return;
+    setBusy(true);
+    setError('');
+    try {
+      await api('distribution/rules/' + rule.id, token, 'DELETE');
+      if (editing?.id === rule.id) setEditing(undefined);
+      setTick((value) => value + 1);
+    } catch (failure) {
+      setError(failure instanceof Error ? failure.message : 'Unable to delete the rule.');
+    } finally { setBusy(false); }
+  }
 
   if (!token) return <p className="panel empty">Sign in to configure distribution.</p>;
   if (!data) return <p className="panel empty">{error || 'Loading distribution rules…'}</p>;
@@ -163,6 +175,7 @@ export function DistributionRules({ api, token }: { api: AdminApi; token?: strin
                       <button className="secondary" onClick={() => setEditing(rule)}>
                         Edit
                       </button>
+                      <button className="text-button" disabled={busy} onClick={() => void removeRule(rule)}>Delete</button>
                     </td>
                   </tr>
                 ))}
