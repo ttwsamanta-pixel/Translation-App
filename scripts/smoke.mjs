@@ -298,15 +298,16 @@ const rule = {
   provider_id: null,
   fallback_provider_id: null,
 };
-await write('distribution/rules', rule);
+const savedRule = await write('distribution/rules', rule);
 assert.ok((await admin('distribution/rules', options)).categories.some(({ name }) => name === 'Hotels'));
 const wrongCategory = { ...JSON.parse(newPost('5')), categories: ['Hotels'] };
 const batch = JSON.stringify([JSON.parse(newPost('6')), wrongCategory, JSON.parse(newPost('7'))]);
 const batchId = randomUUID();
 const bulk = await post(batchId, batch, false, 'articles/bulk');
 assert.equal(bulk.status, 202);
+const bulkResults = (await bulk.json()).results;
 assert.deepEqual(
-  (await bulk.json()).results.map((item) => item.created),
+  bulkResults.map((item) => item.created),
   [1, 0, 0],
 );
 assert.equal((await post(batchId, batch + ' ', false, 'articles/bulk')).status, 409);
@@ -340,6 +341,13 @@ assert.equal((await publicPage('/article/' + encodeURIComponent(staticTranslatio
 assert.ok((await publicPage('/pages')).body.includes(staticPath));
 assert.ok(!(await publicPage('/news')).body.includes(staticPath));
 await saveDomain({});
+await write('distribution/rules/' + savedRule.id, undefined, 'DELETE');
+assert.equal((await admin('distribution/rules', options)).rules.length, 0);
+const freshNews = await post(randomUUID(), newPost('9'));
+assert.equal(freshNews.status, 202);
+assert.equal((await freshNews.json()).created, 1, 'Automatic routing resumes after the last distribution rule is deleted');
+const recoveredNews = await write('articles/' + bulkResults[1].articleId + '/translate', { domainId: domain.id });
+assert.equal(recoveredNews.created, 1, 'Already imported news can be queued after automatic routing is restored');
 const viewer = await write('users', {
   email: `viewer-${postId}@example.test`,
   password: 'a-local-smoke-password',

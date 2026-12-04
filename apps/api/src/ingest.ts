@@ -36,7 +36,7 @@ export async function distribute(
   const [configuration] = staticPage
     ? [{ configured: 0 }]
     : await rows<{ configured: number }>(
-        'SELECT EXISTS(SELECT 1 FROM distribution_rules) configured',
+        'SELECT EXISTS(SELECT 1 FROM distribution_rules WHERE removed_at IS NULL) configured',
         [],
         conn,
       );
@@ -51,7 +51,7 @@ export async function distribute(
         fallback_provider_id: number | null;
       }>(
         `SELECT id,domain_id,group_id,priority,daily_limit,provider_id,fallback_provider_id
-      FROM distribution_rules WHERE enabled=1 AND CONVERT(category USING utf8mb4) COLLATE utf8mb4_0900_ai_ci IN (
+      FROM distribution_rules WHERE removed_at IS NULL AND enabled=1 AND CONVERT(category USING utf8mb4) COLLATE utf8mb4_0900_ai_ci IN (
         SELECT CONVERT(name USING utf8mb4) COLLATE utf8mb4_0900_ai_ci
         FROM JSON_TABLE(?, '$[*]' COLUMNS(name VARCHAR(200) PATH '$')) categories
       ) ORDER BY priority,(domain_id IS NULL),id`,
