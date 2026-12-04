@@ -92,6 +92,26 @@ const taxonomy = await post(
 );
 assert.equal(taxonomy.status, 200);
 assert.equal((await taxonomy.json()).synced, 1);
+const sharedMenus = {
+  primary: [
+    { id: 1, parent: 0, type: 'home', target: 0, label: 'Home' },
+    { id: 2, parent: 1, type: 'category', target: 27, label: 'Hotels' },
+  ],
+};
+const menuPayload = { sourceHost, menus: sharedMenus };
+assert.equal((await post(randomUUID(), JSON.stringify(menuPayload), false, 'menus')).status, 202);
+assert.equal((await post(randomUUID(), JSON.stringify(menuPayload), false, 'menus')).status, 202);
+assert.equal((await post(randomUUID(), JSON.stringify({
+  ...menuPayload, menus: { primary: [sharedMenus.primary[1]] },
+}), false, 'menus')).status, 400);
+const menusDb = await mysql.createConnection(process.env.DATABASE_URL);
+try {
+  const [[snapshot]] = await menusDb.execute('SELECT revision,menus FROM wordpress_menu_sources');
+  assert.equal(Number(snapshot.revision), 1);
+  assert.deepEqual(snapshot.menus.primary, sharedMenus.primary);
+} finally {
+  await menusDb.end();
+}
 const invalidArticle = await post(
   randomUUID(),
   JSON.stringify({ ...JSON.parse(body), publishedAt: 'invalid date' }),

@@ -194,6 +194,7 @@ export class WordPressController {
         ],
         conn,
       );
+      if (changed) await execute('DELETE FROM wordpress_menu_deliveries WHERE domain_id=?', [domainId], conn);
       return { saved: true };
     });
   }

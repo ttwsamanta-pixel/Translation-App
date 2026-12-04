@@ -26,6 +26,7 @@ import { articleSchema, normalizeHost, sha256 } from '../../../packages/shared/s
 import { passwordHash, safeEqual, validPassword, verifyWebhook } from '../../../packages/shared/src/auth';
 import { required, secret } from '../../../packages/shared/src/config';
 import { redis } from '../../../packages/shared/src/queue';
+import { wordpressMenus } from '../../../packages/shared/src/wordpress-menu';
 import { ingest, storeArticle } from './ingest';
 import { AdminController, ApiRequest, users } from './management';
 import { WordPressController } from './wordpress';
@@ -153,6 +154,24 @@ class PlatformController {
         );
     });
     return { synced: categories.length };
+  }
+
+  @Post('api/v1/webhooks/wordpress/menus')
+  @HttpCode(202)
+  async menuSync(@Req() request: ApiRequest, @Body() body: unknown) {
+    await authenticateWebhook(request);
+    const input = sourceSchema.extend({ menus: wordpressMenus }).safeParse(body);
+    if (!input.success || !configuredSource(input.data))
+      throw new BadRequestException('Invalid source or menu structure');
+    const { sourceHost, menus } = input.data;
+    const json = JSON.stringify(menus);
+    await execute(
+      `INSERT INTO wordpress_menu_sources (source_host,content_hash,menus) VALUES (?,?,?) AS incoming
+      ON DUPLICATE KEY UPDATE revision=revision+(content_hash<>incoming.content_hash),
+      menus=incoming.menus,content_hash=incoming.content_hash`,
+      [sourceHost, sha256(json), json],
+    );
+    return { accepted: true };
   }
 
   @Post(['api/v1/webhooks/wordpress/article', 'api/v1/webhooks/wordpress/article/update'])

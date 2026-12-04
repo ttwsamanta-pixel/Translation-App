@@ -22,6 +22,7 @@ import {
   type WordPressMigration,
 } from '../../../packages/shared/src/wordpress-migration';
 import { storeArticle } from '../../api/src/ingest';
+import { syncWordPressMenus } from './wordpress-menus';
 
 export const wordpressQueue = 'wordpress-publication';
 type Action = 'draft' | 'publish' | 'withdraw' | 'expire';
@@ -164,6 +165,7 @@ async function publish({ articleId, domainId, generation }: Job, lastAttempt: bo
       image: job.payload.featuredImage,
       imageAlt: job.localized_terms?.imageAlt ?? job.payload.imageAlt,
       categories: job.localized_terms?.categories ?? job.payload.categories,
+      sourceCategoryIds: job.payload.categoryIds ?? [],
       tags: job.localized_terms?.tags ?? job.payload.tags,
     });
     const removal = job.action === 'withdraw' || job.action === 'expire';
@@ -327,9 +329,18 @@ export function startWordPressPublishing(connection: IORedis) {
   }
   const timer = setInterval(() => void dispatch(), 10_000);
   void dispatch();
+  let menuSync: Promise<void> | undefined;
+  const syncMenus = () => {
+    menuSync ??= syncWordPressMenus().catch(() => {
+      console.error(JSON.stringify({ event: 'wordpress_menu_dispatch_error' }));
+    }).finally(() => { menuSync = undefined; });
+  };
+  const menuTimer = setInterval(syncMenus, 30_000);
+  syncMenus();
   return async () => {
     clearInterval(timer);
-    await Promise.all([worker.close(), backfillWorker.close()]);
+    clearInterval(menuTimer);
+    await Promise.all([worker.close(), backfillWorker.close(), menuSync]);
     await Promise.all([queue.close(), backfills.close()]);
   };
 }

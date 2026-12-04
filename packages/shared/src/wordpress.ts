@@ -76,7 +76,7 @@ export function publicIPv4(address: string) {
 
 export async function wordpressRequest<T>(
   destination: WordPressDestination,
-  route: 'identity' | 'publications',
+  route: 'identity' | 'publications' | 'menus',
   schema: z.ZodType<T>,
   body?: object,
 ): Promise<T> {
