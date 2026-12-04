@@ -167,7 +167,8 @@ class PlatformController {
     const json = JSON.stringify(menus);
     await execute(
       `INSERT INTO wordpress_menu_sources (source_host,content_hash,menus) VALUES (?,?,?) AS incoming
-      ON DUPLICATE KEY UPDATE revision=revision+(content_hash<>incoming.content_hash),
+      ON DUPLICATE KEY UPDATE revision=wordpress_menu_sources.revision+
+        (wordpress_menu_sources.content_hash<>incoming.content_hash),
       menus=incoming.menus,content_hash=incoming.content_hash`,
       [sourceHost, sha256(json), json],
     );

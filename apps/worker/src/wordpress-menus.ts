@@ -54,7 +54,8 @@ export async function syncWordPressMenus() {
       });
       await execute(
         `INSERT INTO wordpress_menu_deliveries VALUES (?,?,?,UTC_TIMESTAMP()) AS incoming
-        ON DUPLICATE KEY UPDATE revision=GREATEST(revision,incoming.revision),next_attempt=UTC_TIMESTAMP()`,
+        ON DUPLICATE KEY UPDATE revision=GREATEST(wordpress_menu_deliveries.revision,incoming.revision),
+        next_attempt=UTC_TIMESTAMP()`,
         [domain_id, source_host, revision],
       );
     } catch (error) {
